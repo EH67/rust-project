@@ -2,7 +2,7 @@
 
 Status key: **Not Started**, In Progress, Blocked, Done. Every task starts Not Started; mark Done only after its acceptance checks pass. This is an implementation plan, not a claim that code exists.
 
-**Current state:** `split-canvas/` contains a compiled phase 1 Rust server, browser dot-drawing page, and separate read-only Rust audience prototype. The user confirmed browser drawing across multiple local clients on Windows; the revised audience window has not been explicitly verified. These are prototype components, not the complete game. Player slots, admin, reconnect, privacy, rasterization, the unsafe framebuffer, and Cloudflare deployment remain unimplemented. Phase 1 remains in progress pending the remaining checks below.
+**Current state:** `split-canvas/` contains a compiled phase 1 Rust server, browser dot-drawing page, and separate read-only Rust audience prototype. The user confirmed that the prototype works as expected locally on Windows, and the team reviewed the design and approved the plan and 1024 × 768 canvas. These are prototype components, not the complete game. Player slots, admin, reconnect, privacy, rasterization, the unsafe framebuffer, and Cloudflare deployment remain unimplemented. Phase 2 can begin; the macOS and later hardware and network checks remain open.
 
 ## Final system at a glance
 
@@ -55,12 +55,12 @@ The proposed stack and first-pass rules are documented in `phase1-architecture.m
 
 ## 1. Establish requirements and architecture
 
-- [ ] **In Progress** — Review the proposed session resume and reset/lobby rules in `phase1-architecture.md` with both teammates. Player removal and replacement are allowed only in the lobby.
-- [ ] **In Progress** — Review the documented lifecycle, proposed 90-second default, prompt source, roles and disconnect behavior; finalize the UX and default duration.
-- [ ] **In Progress** — Validate browser drawing and the read-only Rust audience window with the WebSocket relay, then verify actual laptops, TLS/tunnel and casting. The user verified browser drawing across multiple tabs on Windows; the revised read-only audience window still needs interactive verification. macOS, actual laptops, TLS/tunnel and casting remain unverified. See the prototype README; it is not secure or a finished game.
-- [ ] **In Progress** — Review the proposed coordinate system, bounds, palette and limits in `phase1-architecture.md`; finalize the precise deterministic pixel coverage and tie-breaking rule against a reference implementation.
+- [x] **Done** — The team reviewed and approved the session resume and reset/lobby rules in `phase1-architecture.md`. Player removal and replacement are allowed only in the lobby.
+- [x] **Done** — The team reviewed and approved the documented lifecycle, 90-second default, prompt source, roles and disconnect behavior.
+- [ ] **In Progress** — The user confirmed the local Windows prototype works as expected, including the audience window. Verify macOS on the teammate's laptop; actual laptops, TLS/tunnel and casting remain unverified. See the prototype README; it is not secure or a finished game.
+- [ ] **In Progress** — The team approved the 1024 × 768 canvas and proposed bounds, palette and limits. The coverage rule is specified in `phase1-architecture.md`; validate it against a reference implementation in phase 3.
 
-**Acceptance:** both teammates can explain message recipients, round lifecycle and the location/ownership of each framebuffer without contradictions.
+**Acceptance:** the team has reviewed message recipients, round lifecycle and framebuffer ownership. Phase 2 may begin while the macOS check remains open; reference-rasterizer validation belongs to phase 3, and secure tunnel, device and casting checks follow the relevant implementation.
 
 ### Run the phase 1 prototype locally
 
@@ -92,12 +92,12 @@ This prototype broadcasts dots and has no roles, prompt privacy, admin controls,
 
 ## 2. Bootstrap and shared types
 
-- [ ] **In Progress** — Extend the existing `split-canvas/` Cargo prototype into the project/workspace with shared protocol and rasterizer modules, server entry point, browser assets and integration tests. The prototype already has a Cargo package, server, audience binary and browser page; the shared modules and integration-test structure are still needed. Follow HW3's library/binary separation and `tests/` layout where useful; document commands in README.
-- [ ] **Not Started** — Define versioned messages for joining a role, session resumption, round state, stroke submission/acceptance, replay completion, round end and errors. Include round ID, author/half and global sequence number on accepted strokes; define a per-client command ID if retry deduplication is required.
-- [ ] **Not Started** — Specify serialization and validation: finite coordinates, valid color/width, bounded payloads, correct role and round, assigned half, and rejection after the server deadline. Never trust a client-supplied role or sequence number.
-- [ ] **Not Started** — Add round-trip serialization and invalid-input tests; ensure messages intended for the audience during a round do not contain the secret prompt.
+- [ ] **In Progress** — The prototype now has a shared protocol library and integration tests, alongside the server, audience binary and browser assets. The shared rasterizer belongs to phase 3.
+- [x] **Done** — Define versioned messages for join, session resumption, round state, stroke submission/acceptance, replay completion, round end and errors. Accepted strokes carry round ID, half, global sequence and per-client command ID. Server-side deduplication remains for later phases.
+- [x] **Done** — Specify and implement protocol parsing and stroke validation for bounded payloads, integer coordinates, color/width, assigned half, round and deadline using trusted server context. The prototype relay does not yet invoke it.
+- [ ] **In Progress** — Round-trip and invalid-input tests cover the shared types; audience round-state messages contain no prompt. Enforcing and testing recipient-specific delivery requires the authoritative server in phase 4.
 
-**Acceptance:** the project builds, and the protocol tests cover valid and malformed messages and role-specific data.
+**Acceptance:** the project builds and protocol tests cover valid and malformed messages. Role-specific delivery and prompt secrecy must also be verified when the authoritative server is implemented.
 
 ## 3. Build the deterministic rasterizer
 

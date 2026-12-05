@@ -1,0 +1,9 @@
+# Phase 1 feasibility prototype
+
+This disposable prototype checks browser drawing and WebSocket broadcast only. It deliberately has no roles, security, persistence, ordering guarantees, reconnection, clipping, bounded client buffers, game logic or admin interface. Do not expose it to an untrusted network or use it for the final demo.
+
+Run `cargo run --bin server`, then run `cargo run --bin client` in a second terminal to open the read-only Rust audience window. Open `http://127.0.0.1:8080/` in two browser tabs or windows. Dragging in either browser sends dots to all connected windows. The Rust audience window cannot draw. This only checks local behavior, not multiple laptops, casting or Cloudflare. A public tunnel must wait until authorization, validation and bounded resource handling have been implemented; do not tunnel this prototype as-is.
+
+The server serves the browser page and relays messages; it does not itself open browser windows. The `client` binary is a separate native audience process, not the server.
+
+For a controlled private LAN test, the prototype server must be changed to bind a LAN address, and the clients supplied `ws://HOST_IP:8080/ws`. Do this only on a trusted network. Secure `wss://` support and Cloudflare will need a separate protected test.

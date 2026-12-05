@@ -2,11 +2,13 @@
 
 Status key: **Not Started**, In Progress, Blocked, Done. Every task starts Not Started; mark Done only after its acceptance checks pass. This is an implementation plan, not a claim that code exists.
 
+**Current state:** `split-canvas/` contains a compiled phase 1 Rust server, browser dot-drawing page, and separate read-only Rust audience prototype. The user confirmed browser drawing across multiple local clients on Windows; the revised audience window has not been explicitly verified. These are prototype components, not the complete game. Player slots, admin, reconnect, privacy, rasterization, the unsafe framebuffer, and Cloudflare deployment remain unimplemented. Phase 1 remains in progress pending the remaining checks below.
+
 ## Final system at a glance
 
 - **Rust server on the presenters' laptop:** owns the round, two player slots and ordered stroke history; validates strokes, enforces the timer, and renders a combined framebuffer with the planned safe wrapper around the unsafe component.
-- **Public game URL:** a Cloudflare Quick Tunnel exposes the server's game interface. Two player clients connect through it; an audience client can also connect through it. Player clients see their own half during drawing and both halves after the round.
-- **Audience display:** a separate window on the host shows both halves live and is projected to the class; it connects locally, while remote audience clients can use the public URL. The prompt stays hidden from the audience until the round ends.
+- **Public game URL:** a Cloudflare Quick Tunnel exposes the server's game interface. Two assigned players open it in web browsers and draw on a web canvas. Players see their own half during drawing and both halves after the round.
+- **Audience display:** a separate, read-only Rust GUI window on the host shows both halves live and is projected to the class. It connects locally to the server and has no drawing controls. The prompt stays hidden from the audience until the round ends.
 - **Local admin page:** a private browser window on the host shows player connection status and lets presenters start and reset the game and manage slots. Its separate localhost-only interface is never routed through the public tunnel.
 
 People join the lobby with display names; the presenter explicitly assigns two sessions to left and right slots. Names are labels, not authentication. Each client retains an unguessable session token for reconnect; the server restores the session's current assignment. The presenter can remove or replace an assigned player only in the lobby; during an active round the slot stays reserved for that player's reconnect.
@@ -18,14 +20,14 @@ The intended demo is one timed round, two simultaneous remote players drawing se
 Resolve these before locking the protocol. Defaults below are planning assumptions, not changes to the proposal:
 
 1. **Player privacy and reveal:** during the drawing phase, send each player only their own half and strokes, including on reconnect. Once the server ends the round for both players, send each player the complete drawing so both halves appear on their screens. The audience sees both halves throughout. Define and test the ordered transition from the private view to the complete view.
-2. **Framebuffer location:** keep authoritative ordered stroke history on the server; each client owns a retained buffer, and the server also maintains a shared framebuffer for the unsafe parallel-rendering component. Define exactly how that server framebuffer is consumed and safely snapshotted before building it; it must not leak the other half to players before the round ends.
+2. **Framebuffer location:** keep authoritative ordered stroke history and a shared framebuffer on the Rust server for the unsafe parallel-rendering component; each browser retains its authorized view. Plan a shared Rust rasterizer compiled to WebAssembly for consistent browser pixels, subject to verification. The server must not leak the other half to players before the round ends.
 3. **Concurrency and ordering:** a single server task is authoritative for acceptance and ordering. Two rendering workers may work concurrently on separate halves, but preserve order within each half. A coherent snapshot must wait until both workers have applied all relevant commands through a specified sequence number. Cross-half operations commute only because their complete brush footprints are clipped to disjoint regions.
-4. **Stack:** GUI, transport, canvas dimensions, timing and deployment details are unspecified. Choose the smallest suitable Rust stack after a short prototype; do not treat example module names below as fixed requirements.
+4. **Stack:** browser canvas and WebSockets for players; Rust Tokio/axum for the server; a read-only native Rust audience GUI; and a local browser admin page. A shared Rust rasterizer compiled to WebAssembly is proposed for exact pixel consistency. Verify cross-platform behavior; see `phase1-architecture.md`.
 5. **Failure boundary:** server memory and session tokens disappear on server restart; durable recovery, internet deployment, authentication beyond session tokens, multiple rooms and scoring are outside the proposed first version unless the team decides otherwise.
 
 ## Planned class demo topology
 
-Run a server process, a separate audience window and a local admin page on the host laptop; project only the audience window to the classroom screen. Run one player client on each of two other laptops. The server runs on the host laptop; use a Cloudflare Quick Tunnel as the primary connection path, so players can connect over the internet from different networks. The audience window connects locally to the same server and displays both halves throughout the round. Player windows show their own half while drawing, then both halves after the round ends.
+Run a Rust server process, a separate read-only Rust audience GUI window and a local admin page on the host laptop; project only the audience window to the classroom screen. Each player opens the public URL in a browser on their laptop. The server runs on the host laptop; use a Cloudflare Quick Tunnel as the primary connection path, so players can connect over the internet from different networks. The audience window connects locally to the same server and displays both halves throughout the round. Player browsers show their own half while drawing, then both halves after the round ends.
 
 Assume campus Wi-Fi may block device-to-device connections. For the primary tunnel setup, the host and players need internet access but need not be on the same Wi-Fi. The game server should listen on `127.0.0.1:8080` on the host; the tunnel connects to that local endpoint, while players use the HTTPS tunnel URL (or its secure WebSocket endpoint). Choose HTTP/WebSocket networking and confirm the actual client supports TLS and WebSocket URLs. The port is an example, not an existing server command.
 
@@ -49,20 +51,48 @@ The server exposes a separate admin HTTP listener bound to `127.0.0.1:8081` (exa
 - [ ] **Not Started** — Allow Start only when both player slots are connected and the round is ready. The server, not the page, starts the timer and sends prompts. Enforce removal and replacement only in the lobby, and define how a presenter returns there from an active or finished round, including reset effects.
 - [ ] **Not Started** — Test that ordinary player/audience requests and the public tunnel cannot invoke or reach admin controls, that invalid tokens and cross-origin requests are rejected, and that valid local admin actions work without exposing the token or prompt to the audience.
 
-The exact GUI toolkit, transport, command-line syntax and packaging are still to be selected. The current plan assumes a native Rust client executable on each laptop, so build or distribute a compatible executable and dependencies for each OS beforehand; a browser client would be a separate stack decision, not something already implemented.
+The proposed stack and first-pass rules are documented in `phase1-architecture.md`; exact dependency versions and command-line syntax depend on the prototype. Players need a compatible web browser, not a native Rust executable.
 
 ## 1. Establish requirements and architecture
 
-- [ ] **Not Started** — Agree on the remaining decisions above, including exact session resume behavior and the reset/lobby flow. Player removal and replacement are allowed only in the lobby; define how the presenter ends or resets a round to return there.
-- [ ] **Not Started** — Define round lifecycle (lobby, drawing, ended), start conditions, one-round reset/restart behavior, prompt source, timer duration and connection roles. Define the expected UX for duplicate role claims, invalid tokens and disconnects.
-- [ ] **Not Started** — Select Rust GUI and network transport; prototype three windows across the LAN and confirm drawing input, display refresh and casting work on the demo laptops. Record dependencies, toolchain and run commands.
-- [ ] **Not Started** — Specify coordinate system, canvas size, seam ownership (including odd widths), colors, brush width limits, input rate/message size limits and deterministic pixel rules. Define whether end coordinates are inclusive and how zero-length strokes behave.
+- [ ] **In Progress** — Review the proposed session resume and reset/lobby rules in `phase1-architecture.md` with both teammates. Player removal and replacement are allowed only in the lobby.
+- [ ] **In Progress** — Review the documented lifecycle, proposed 90-second default, prompt source, roles and disconnect behavior; finalize the UX and default duration.
+- [ ] **In Progress** — Validate browser drawing and the read-only Rust audience window with the WebSocket relay, then verify actual laptops, TLS/tunnel and casting. The user verified browser drawing across multiple tabs on Windows; the revised read-only audience window still needs interactive verification. macOS, actual laptops, TLS/tunnel and casting remain unverified. See the prototype README; it is not secure or a finished game.
+- [ ] **In Progress** — Review the proposed coordinate system, bounds, palette and limits in `phase1-architecture.md`; finalize the precise deterministic pixel coverage and tie-breaking rule against a reference implementation.
 
 **Acceptance:** both teammates can explain message recipients, round lifecycle and the location/ownership of each framebuffer without contradictions.
 
+### Run the phase 1 prototype locally
+
+This checks browser pointer input, WebSocket broadcast and a read-only Rust audience window on one computer. Install Rust and Cargo first. From the `rust-project` folder:
+
+1. In the first terminal, start the relay and leave it running:
+
+   ```sh
+   cd split-canvas
+   cargo run --bin server
+   ```
+
+   Wait for `Browser prototype: http://127.0.0.1:8080/`. The first build may take several minutes while Cargo downloads and compiles dependencies. If port 8080 is already in use, stop the conflicting process or update the prototype's bind address and browser URL.
+
+2. In a second terminal, from `rust-project`, run:
+
+   ```sh
+   cd split-canvas
+   cargo run --bin client
+   ```
+
+   This opens the read-only Rust audience window. The `client` name refers to this separate audience process; it is not the server.
+
+3. Open `http://127.0.0.1:8080/` in two browser tabs or windows. The server provides the browser page; you open it yourself. The commands work in Windows PowerShell and macOS Terminal.
+
+4. Confirm each window reports `connected`. Drag in either browser: black dots should appear in both browsers and the Rust audience window. The Rust window cannot draw. Close the windows and press Ctrl+C in the server terminal when finished.
+
+This prototype broadcasts dots and has no roles, prompt privacy, admin controls, reconnect or game rules. Keep it on localhost; do not expose it through Cloudflare or an untrusted network. A successful local run does not verify cross-laptop networking, macOS compatibility, casting or the tunnel.
+
 ## 2. Bootstrap and shared types
 
-- [ ] **Not Started** — Create a Cargo project/workspace with shared protocol and rasterizer modules, server and client entry points, and integration tests. Follow HW3's library/binary separation and `tests/` layout where useful; document commands in README.
+- [ ] **In Progress** — Extend the existing `split-canvas/` Cargo prototype into the project/workspace with shared protocol and rasterizer modules, server entry point, browser assets and integration tests. The prototype already has a Cargo package, server, audience binary and browser page; the shared modules and integration-test structure are still needed. Follow HW3's library/binary separation and `tests/` layout where useful; document commands in README.
 - [ ] **Not Started** — Define versioned messages for joining a role, session resumption, round state, stroke submission/acceptance, replay completion, round end and errors. Include round ID, author/half and global sequence number on accepted strokes; define a per-client command ID if retry deduplication is required.
 - [ ] **Not Started** — Specify serialization and validation: finite coordinates, valid color/width, bounded payloads, correct role and round, assigned half, and rejection after the server deadline. Never trust a client-supplied role or sequence number.
 - [ ] **Not Started** — Add round-trip serialization and invalid-input tests; ensure messages intended for the audience during a round do not contain the secret prompt.
@@ -71,7 +101,7 @@ The exact GUI toolkit, transport, command-line syntax and packaging are still to
 
 ## 3. Build the deterministic rasterizer
 
-- [ ] **Not Started** — Implement a safe, single-threaded reference framebuffer and segment rasterizer. Clip the entire brush footprint to the author's half, including the center seam and outer edges; use the same implementation for live application and replay.
+- [ ] **Not Started** — Implement a safe, single-threaded Rust reference framebuffer and segment rasterizer. Clip the entire brush footprint to the author's half, including the center seam and outer edges; use the same implementation for live application and replay. Compile it to WebAssembly for browser use and display its pixels in the browser canvas; verify exact agreement across server and browsers rather than assuming native Canvas strokes match.
 - [ ] **Not Started** — Test horizontal, vertical, diagonal, zero-length and thick strokes at edges and seam; test even/odd dimensions, both halves and invalid/overflow-prone inputs. Assert no pixel outside the assigned half changes.
 - [ ] **Not Started** — Replay a fixed ordered stroke log into a fresh framebuffer and compare pixels with incremental application. Include overlapping same-half strokes with different colors to verify order matters.
 
@@ -88,7 +118,7 @@ The exact GUI toolkit, transport, command-line syntax and packaging are still to
 
 ## 5. Add networking and reconnect
 
-- [ ] **Not Started** — Implement lobby joins with display names and server-generated unguessable session tokens. Persist tokens on the client (browser local storage or a local file for a native client), keep them out of URLs and logs, and use them to resume the session's current assignment. Names do not authenticate. Define behavior when a token is reused while an old connection is active, and ensure a removed player cannot reclaim the released slot or its private view with an old token.
+- [ ] **Not Started** — Implement lobby joins with display names and server-generated unguessable session tokens. Persist tokens in browser storage, keep them out of URLs and logs, and use them to resume the session's current assignment. Names do not authenticate. Define behavior when a token is reused while an old connection is active, and ensure a removed player cannot reclaim the released slot or its private view with an old token.
 - [ ] **Not Started** — Implement reconnect as one serialized state-loop operation: queue the history authorized for the current phase and round state through a known sequence boundary, then queue later live updates on the same ordered connection. During drawing a player receives only their own history; after round end they may receive both halves. Define bounded outbound queues and disconnect slow clients rather than silently dropping ordered strokes.
 - [ ] **Not Started** — Handle duplicate or missing sequence numbers and reconnect interruption. If submissions can be retried, use a stable command ID and deduplicate server-side; otherwise document the delivery semantics and visible limitation.
 - [ ] **Not Started** — Write integration tests with real connections: presenter assigns two named sessions and leaves a third unassigned; disconnect A, continue B, reconnect A while strokes arrive, and verify A gets its authorized history and live updates in order. Verify removal/reassignment is rejected during an active round and succeeds in the lobby; test reconnecting with an old token, duplicate display names, audience catch-up, invalid tokens, round-end during reconnect and prompt visibility.
@@ -108,8 +138,8 @@ The exact GUI toolkit, transport, command-line syntax and packaging are still to
 
 ## 7. Player and audience interfaces
 
-- [ ] **Not Started** — Build player UI: show only the assigned half and prompt during the round, then show the complete canvas once the server ends the round. Include a basic brush/palette, timer, connection status and a clear ended state. Convert input to bounded segments; apply accepted events in server order rather than silently treating unconfirmed local input as authoritative.
-- [ ] **Not Started** — Build audience UI: show both halves, timer and connection status; hide the prompt until round end. Apply the same rasterizer and ordered events, and support replay on reconnect.
+- [ ] **In Progress** — Extend the prototype browser dot input into the player UI: show only the assigned half and prompt during the round, then show the complete canvas once the server ends the round. Include a basic brush/palette, timer, connection status and a clear ended state. Convert input to bounded segments; apply accepted events in server order rather than silently treating unconfirmed local input as authoritative.
+- [ ] **In Progress** — Extend the read-only native Rust audience prototype into the audience UI: show both halves, timer and connection status; hide the prompt until round end. Apply the same rasterizer and ordered events, support replay on reconnect, and provide no drawing input.
 - [ ] **Not Started** — Exercise multiple strokes, slow connections, disconnect/reconnect and window resizing; confirm UI updates do not block networking and that replay preserves the correct half and sequence.
 
 **Acceptance:** three windows on the intended machines display the correct authorized views and the audience reveals the prompt only after the server ends the round.

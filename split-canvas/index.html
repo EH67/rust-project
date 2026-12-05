@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Split Canvas browser prototype</title>
+  <style>
+    body { font-family: sans-serif; margin: 1.5rem; }
+    canvas { border: 1px solid #555; max-width: 100%; height: auto; touch-action: none; }
+  </style>
+</head>
+<body>
+  <h1>Browser drawing prototype</h1>
+  <p id="status">Connecting…</p>
+  <p>Drag to send dots to every connected window. This is not the game.</p>
+  <canvas id="canvas" width="640" height="480"></canvas>
+  <script>
+    const canvas = document.getElementById('canvas');
+    const context = canvas.getContext('2d');
+    const status = document.getElementById('status');
+    const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
+    socket.onopen = () => { status.textContent = 'Connected'; };
+    socket.onclose = () => { status.textContent = 'Disconnected; refresh to reconnect'; };
+    socket.onerror = () => { status.textContent = 'Connection error'; };
+    socket.onmessage = event => {
+      const parts = event.data.split(',');
+      if (parts.length !== 2) return;
+      const [x, y] = parts.map(Number);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) return;
+      context.beginPath();
+      context.arc(x * canvas.width, y * canvas.height, 3, 0, Math.PI * 2);
+      context.fill();
+    };
+    let drawing = false;
+    function sendPoint(event) {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      const bounds = canvas.getBoundingClientRect();
+      const x = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
+      const y = Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height));
+      socket.send(`${x},${y}`);
+    }
+    canvas.addEventListener('pointerdown', event => { drawing = true; canvas.setPointerCapture(event.pointerId); sendPoint(event); });
+    canvas.addEventListener('pointermove', event => { if (drawing) sendPoint(event); });
+    canvas.addEventListener('pointerup', () => { drawing = false; });
+    canvas.addEventListener('pointercancel', () => { drawing = false; });
+  </script>
+</body>
+</html>

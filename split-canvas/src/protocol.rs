@@ -85,6 +85,10 @@ pub enum ServerMessage {
         command_id: u64,
         stroke: Stroke,
     },
+    /// Clear the current view before applying the ordered replay that follows.
+    ReplayStart {
+        round_id: u64,
+    },
     ReplayComplete {
         round_id: u64,
         through_sequence: u64,

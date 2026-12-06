@@ -101,9 +101,9 @@ This prototype broadcasts dots and has no roles, prompt privacy, admin controls,
 
 ## 3. Build the deterministic rasterizer
 
-- [ ] **Not Started** — Implement a safe, single-threaded Rust reference framebuffer and segment rasterizer. Clip the entire brush footprint to the author's half, including the center seam and outer edges; use the same implementation for live application and replay. Compile it to WebAssembly for browser use and display its pixels in the browser canvas; verify exact agreement across server and browsers rather than assuming native Canvas strokes match.
-- [ ] **Not Started** — Test horizontal, vertical, diagonal, zero-length and thick strokes at edges and seam; test even/odd dimensions, both halves and invalid/overflow-prone inputs. Assert no pixel outside the assigned half changes.
-- [ ] **Not Started** — Replay a fixed ordered stroke log into a fresh framebuffer and compare pixels with incremental application. Include overlapping same-half strokes with different colors to verify order matters.
+- [ ] **In Progress** — Implemented the safe reference framebuffer and segment rasterizer with full footprint clipping. A WebAssembly build and separate local browser canvas demonstration use the same implementation. Automated WebAssembly spot checks pass; exact full-frame comparisons on the actual server and browsers remain to be verified after integration.
+- [x] **Done** — Tested horizontal, vertical, diagonal, zero-length and thick strokes at edges and seam, even/odd dimensions, both halves and invalid/overflow-prone inputs. Tests assert no pixel outside the assigned half changes.
+- [x] **Done** — Replayed a fixed ordered stroke log into a fresh framebuffer and compared pixels with incremental application, including overlapping colors and a reversed-order comparison.
 
 **Acceptance:** exact pixel comparisons pass for live versus replay; seam tests show no cross-half writes.
 

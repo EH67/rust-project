@@ -8,4 +8,6 @@ The server serves the browser page and relays messages; it does not itself open 
 
 The library in `src/protocol.rs` defines versioned JSON messages and validation for the future authoritative server. It is not connected to the prototype relay: the relay does not enforce roles or privacy. Run `cargo test` for protocol serialization and validation checks, and `cargo fmt --check` to check formatting. Stroke command IDs are included for future server-side deduplication; the prototype does not deduplicate them.
 
+The safe reference rasterizer is available as a separate local browser demonstration. Install the Rust WebAssembly target once with `rustup target add wasm32-unknown-unknown`, then run `cargo build --lib --release --target wasm32-unknown-unknown`. Start the server from this directory with `cargo run --bin server` and open `http://127.0.0.1:8080/raster`. This page draws locally using the Rust WebAssembly framebuffer; it is not connected to the WebSocket prototype or other clients. Rebuild the WebAssembly module after rasterizer changes.
+
 For a controlled private LAN test, the prototype server must be changed to bind a LAN address, and the clients supplied `ws://HOST_IP:8080/ws`. Do this only on a trusted network. Secure `wss://` support and Cloudflare will need a separate protected test.

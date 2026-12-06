@@ -41,6 +41,32 @@ async fn main() {
             "/",
             get(|| async { Html(include_str!("../../index.html")) }),
         )
+        .route(
+            "/raster",
+            get(|| async { Html(include_str!("../../raster.html")) }),
+        )
+        .route(
+            "/raster.wasm",
+            get(|| async {
+                match tokio::fs::read(
+                    "target/wasm32-unknown-unknown/release/split_canvas_phase1_prototype.wasm",
+                )
+                .await
+                {
+                    Ok(bytes) => (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/wasm")],
+                        bytes,
+                    )
+                        .into_response(),
+                    Err(_) => (
+                        axum::http::StatusCode::NOT_FOUND,
+                        "Build the WebAssembly rasterizer first; see README.",
+                    )
+                        .into_response(),
+                }
+            }),
+        )
         .route("/ws", get(socket))
         .with_state(tx);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8080")

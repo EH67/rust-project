@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Rasterizer demonstration</title>
+<style>body{font-family:sans-serif;margin:1rem} canvas{border:1px solid;max-width:100%;height:auto;touch-action:none}</style></head>
+<body><h1>Local rasterizer demonstration</h1><p>This local test is separate from the networked prototype. Draw on either half.</p>
+<label>Color <select id="color"><option>black</option><option>red</option><option>blue</option><option>green</option><option>white</option></select></label>
+<label>Width <input id="width" type="number" min="1" max="32" value="5"></label>
+<p id="status">Loading…</p><canvas id="canvas" width="1024" height="768"></canvas>
+<script>
+(async () => {
+  const status = document.getElementById('status'), canvas = document.getElementById('canvas');
+  try {
+    const response = await fetch('/raster.wasm');
+    if (!response.ok) throw new Error(await response.text());
+    const {instance} = await WebAssembly.instantiate(await response.arrayBuffer());
+    const w = instance.exports;
+    if (!w.canvas_init(1024, 768)) throw new Error('Framebuffer allocation failed');
+    const ctx = canvas.getContext('2d');
+    const draw = () => {
+      const data = new Uint8ClampedArray(w.memory.buffer, w.canvas_pixels(), 1024 * 768 * 4);
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(data), 1024, 768), 0, 0);
+    };
+    draw(); status.textContent = 'Ready';
+    let last = null, half = null;
+    const point = e => { const r=canvas.getBoundingClientRect(); return [Math.max(0,Math.min(1023,Math.floor((e.clientX-r.left)*1024/r.width))),Math.max(0,Math.min(767,Math.floor((e.clientY-r.top)*768/r.height)))]; };
+    const paint = e => { let p=point(e); p[0]=half===0?Math.min(p[0],511):Math.max(p[0],512); const width=Number(document.getElementById('width').value); if (w.canvas_stroke(half,last[0],last[1],p[0],p[1],width,document.getElementById('color').selectedIndex)) { last=p; draw(); } };
+    canvas.addEventListener('pointerdown', e => { last=point(e); half=last[0]<512?0:1; canvas.setPointerCapture(e.pointerId); paint(e); });
+    canvas.addEventListener('pointermove', e => { if(last) paint(e); });
+    canvas.addEventListener('pointerup', () => {last=null;});
+    canvas.addEventListener('pointercancel', () => {last=null;});
+  } catch(e) { status.textContent = `Unable to load rasterizer: ${e.message}`; }
+})();
+</script></body></html>

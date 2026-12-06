@@ -2,7 +2,9 @@
 
 Status key: **Not Started**, In Progress, Blocked, Done. Every task starts Not Started; mark Done only after its acceptance checks pass. This is an implementation plan, not a claim that code exists.
 
-**Current state:** `split-canvas/` contains a compiled phase 1 Rust server, browser dot-drawing page, and separate read-only Rust audience prototype. The user confirmed that the prototype works as expected locally on Windows, and the team reviewed the design and approved the plan and 1024 × 768 canvas. These are prototype components, not the complete game. Player slots, admin, reconnect, privacy, rasterization, the unsafe framebuffer, and Cloudflare deployment remain unimplemented. Phase 2 can begin; the macOS and later hardware and network checks remain open.
+**Current state:** Phases 1–4 are complete as foundation milestones: the team reviewed the design, the Windows prototype was confirmed, and shared protocol, safe rasterizer and round-state components have been implemented and tested. These components are not yet integrated into the game server. Begin Phase 5 next. macOS, real-device and deployment checks remain in Phase 10.
+
+Phases 1–4 cover standalone components; marking them done does not mean the demo is complete. Integration, security, cross-device verification and deployment are explicit later milestones below.
 
 ## Final system at a glance
 
@@ -57,10 +59,10 @@ The proposed stack and first-pass rules are documented in `phase1-architecture.m
 
 - [x] **Done** — The team reviewed and approved the session resume and reset/lobby rules in `phase1-architecture.md`. Player removal and replacement are allowed only in the lobby.
 - [x] **Done** — The team reviewed and approved the documented lifecycle, 90-second default, prompt source, roles and disconnect behavior.
-- [ ] **In Progress** — The user confirmed the local Windows prototype works as expected, including the audience window. Verify macOS on the teammate's laptop; actual laptops, TLS/tunnel and casting remain unverified. See the prototype README; it is not secure or a finished game.
-- [ ] **In Progress** — The team approved the 1024 × 768 canvas and proposed bounds, palette and limits. The coverage rule is specified in `phase1-architecture.md`; validate it against a reference implementation in phase 3.
+- [x] **Done** — The user confirmed the local Windows prototype works as expected, including the audience window. The teammate's macOS check and actual-device, TLS/tunnel and casting checks are in Phase 10.
+- [x] **Done** — The team approved the 1024 × 768 canvas and proposed bounds, palette and limits. The coverage rule is documented and implemented by the Phase 3 reference rasterizer.
 
-**Acceptance:** the team has reviewed message recipients, round lifecycle and framebuffer ownership. Phase 2 may begin while the macOS check remains open; reference-rasterizer validation belongs to phase 3, and secure tunnel, device and casting checks follow the relevant implementation.
+**Acceptance met:** the team reviewed message recipients, round lifecycle and framebuffer ownership, and confirmed the local Windows prototype.
 
 ### Run the phase 1 prototype locally
 
@@ -92,31 +94,40 @@ This prototype broadcasts dots and has no roles, prompt privacy, admin controls,
 
 ## 2. Bootstrap and shared types
 
-- [ ] **In Progress** — The prototype now has a shared protocol library and integration tests, alongside the server, audience binary and browser assets. The shared rasterizer belongs to phase 3.
+- [x] **Done** — The prototype has a shared protocol library and integration-test structure, alongside the server, audience binary and browser assets.
 - [x] **Done** — Define versioned messages for join, session resumption, round state, stroke submission/acceptance, replay completion, round end and errors. Accepted strokes carry round ID, half, global sequence and per-client command ID. Server-side deduplication remains for later phases.
 - [x] **Done** — Specify and implement protocol parsing and stroke validation for bounded payloads, integer coordinates, color/width, assigned half, round and deadline using trusted server context. The prototype relay does not yet invoke it.
-- [ ] **In Progress** — Round-trip and invalid-input tests cover the shared types; audience round-state messages contain no prompt. Enforcing and testing recipient-specific delivery requires the authoritative server in phase 4.
+- [x] **Done** — Round-trip and invalid-input tests cover the shared types; audience round-state messages contain no prompt. Recipient-specific delivery is integrated and tested in Phases 5–6.
 
-**Acceptance:** the project builds and protocol tests cover valid and malformed messages. Role-specific delivery and prompt secrecy must also be verified when the authoritative server is implemented.
+**Acceptance met:** the project builds and protocol tests cover valid and malformed messages. Network enforcement is a later milestone.
 
 ## 3. Build the deterministic rasterizer
 
-- [ ] **In Progress** — Implemented the safe reference framebuffer and segment rasterizer with full footprint clipping. A WebAssembly build and separate local browser canvas demonstration use the same implementation. Automated WebAssembly spot checks pass; exact full-frame comparisons on the actual server and browsers remain to be verified after integration.
+- [x] **Done** — Implemented the safe reference framebuffer and segment rasterizer with full footprint clipping. A WebAssembly build and separate local browser canvas demonstration use the same implementation. Automated WebAssembly spot checks pass; full-frame comparisons in the integrated game are in Phase 9.
 - [x] **Done** — Tested horizontal, vertical, diagonal, zero-length and thick strokes at edges and seam, even/odd dimensions, both halves and invalid/overflow-prone inputs. Tests assert no pixel outside the assigned half changes.
 - [x] **Done** — Replayed a fixed ordered stroke log into a fresh framebuffer and compared pixels with incremental application, including overlapping colors and a reversed-order comparison.
 
-**Acceptance:** exact pixel comparisons pass for live versus replay; seam tests show no cross-half writes.
+**Acceptance met:** reference live/replay pixel comparisons pass; seam tests show no cross-half writes. Integrated server/browser comparison remains in Phase 9.
 
-## 4. Implement authoritative round state
+## 4. Implement standalone round-state logic
 
-- [ ] **Not Started** — Implement one server-owned event loop for lobby join, presenter slot assignment/removal, draw, disconnect, reconnect and timer events. Allow more than two lobby/audience sessions, but only two assigned player slots; reject drawing from unassigned sessions. Validate drawing against the server-side assigned slot, accept/reject against the server's deadline, assign monotonic sequence numbers and append accepted strokes to the in-memory log. Reserve disconnected players' slots for token-based reconnect until the presenter removes them or resets, according to the defined lifecycle.
-- [ ] **Not Started** — Specify the deadline boundary using a monotonic server clock and one serialized decision point. Define queued-before-deadline versus processed-after-deadline behavior, then test that exact rule.
-- [ ] **Not Started** — Deliver accepted strokes in order to the originating player and audience; during drawing, do not send the other player's strokes to a player or the secret prompt to the audience. Ensure one player's disconnect does not stop the other.
-- [ ] **Not Started** — End the round once, reject later drawing, freeze the final result, reveal the prompt to the audience and deliver the complete final canvas or authorized full history to both players. Handle start/end and disconnect races with explicit tests, including players reconnecting after the reveal.
+- [x] **Done** — Added a standalone serialized `Round` state machine for joins, slots, strokes, disconnects, reconnects and deadlines, including per-session command ID rejection. The server event loop and network integration are in Phases 5–6.
+- [x] **Done** — The state machine accepts an injected monotonic timestamp at its serialized decision point and rejects strokes processed at or after the deadline, even if queued earlier. The boundary is tested; the eventual event loop must provide the server clock.
+- [x] **Done** — The state machine generates ordered, role-filtered deliveries and tests prompt and stroke privacy and continued drawing during disconnect. Actual delivery and queue ordering are in Phase 6.
+- [x] **Done** — The state machine ends once, freezes its ordered log, and generates a full replay and prompt reveal; reset aborts without revealing. State tests cover deadline and reconnect boundaries. Client reveal and real connection races are in Phases 6 and 9.
 
-**Acceptance:** deterministic state-machine tests cover role ownership, validation, sequencing, deadlines, prompt secrecy and continued drawing after disconnect.
+**Acceptance met:** deterministic state-machine tests cover role ownership, validation, sequencing, deadlines, prompt secrecy and continued drawing after disconnect.
 
-## 5. Add networking and reconnect
+## 5. Integrate the authoritative server
+
+- [ ] **Not Started** — Put the existing `Round` state behind a single server-owned event loop. Route parsed, validated protocol commands and presenter actions through it; use the server's monotonic clock and schedule the deadline even when no strokes arrive.
+- [ ] **Not Started** — Connect the safe reference framebuffer to accepted strokes in sequence order. Keep this baseline available for comparison with the later unsafe implementation. Handle reset and replay without exposing private data.
+- [ ] **Not Started** — Define the event loop's trusted session and connection-generation boundary and ordered delivery interface. Reject stale connections and duplicate commands; authenticate and connect real clients in Phase 6.
+- [ ] **Not Started** — Test the event loop and timer with controlled clocks and internal test connections, including deadline boundaries, start/reset races, private deliveries and prompt reveal. The old dot relay remains only a prototype until the new server is connected.
+
+**Acceptance:** the integrated server processes a complete round through one authoritative event loop, enforces the deadline, maintains the safe framebuffer and produces ordered, role-filtered outputs in tests. Real client authentication and reconnect are Phase 6.
+
+## 6. Add networking and reconnect
 
 - [ ] **Not Started** — Implement lobby joins with display names and server-generated unguessable session tokens. Persist tokens in browser storage, keep them out of URLs and logs, and use them to resume the session's current assignment. Names do not authenticate. Define behavior when a token is reused while an old connection is active, and ensure a removed player cannot reclaim the released slot or its private view with an old token.
 - [ ] **Not Started** — Implement reconnect as one serialized state-loop operation: queue the history authorized for the current phase and round state through a known sequence boundary, then queue later live updates on the same ordered connection. During drawing a player receives only their own history; after round end they may receive both halves. Define bounded outbound queues and disconnect slow clients rather than silently dropping ordered strokes.
@@ -125,7 +136,7 @@ This prototype broadcasts dots and has no roles, prompt privacy, admin controls,
 
 **Acceptance:** the reconnect race is tested, with no gaps, duplicates or premature cross-player disclosure under the selected protocol semantics; post-round reconnect restores both halves.
 
-## 6. Implement and audit the unsafe framebuffer
+## 7. Implement and audit the unsafe framebuffer
 
 - [ ] **Not Started** — First write a safe baseline and define why the unsafe implementation is needed. Design a private `UnsafeCell`-backed framebuffer and two owner-bound, non-cloneable, non-forgeable half capabilities; prevent two live writers for the same half, including after reconnect or worker failure.
 - [ ] **Not Started** — Specify the safety proof before implementation: hazards, invariants, how construction establishes them, and how every public method maintains them. Cover checked allocation/index arithmetic, bounds, full brush clipping, aliasing, thread ownership, allocation lifetime, panic/shutdown, and the justification for any `unsafe impl Sync` or raw pointer access.
@@ -136,7 +147,9 @@ This prototype broadcasts dots and has no roles, prompt privacy, admin controls,
 
 **Acceptance:** safe callers cannot create overlapping live writers or race a snapshot; reference comparisons and supported safety checks pass, and the safety argument is reviewable.
 
-## 7. Player and audience interfaces
+## 8. Player, audience and admin interfaces
+
+- [ ] **Not Started** — Implement the local admin interface and security checks described in the Local admin interface section above; connect it to the authoritative event loop.
 
 - [ ] **In Progress** — Extend the prototype browser dot input into the player UI: show only the assigned half and prompt during the round, then show the complete canvas once the server ends the round. Include a basic brush/palette, timer, connection status and a clear ended state. Convert input to bounded segments; apply accepted events in server order rather than silently treating unconfirmed local input as authoritative.
 - [ ] **In Progress** — Extend the read-only native Rust audience prototype into the audience UI: show both halves, timer and connection status; hide the prompt until round end. Apply the same rasterizer and ordered events, support replay on reconnect, and provide no drawing input.
@@ -144,9 +157,17 @@ This prototype broadcasts dots and has no roles, prompt privacy, admin controls,
 
 **Acceptance:** three windows on the intended machines display the correct authorized views and the audience reveals the prompt only after the server ends the round.
 
-## 8. End-to-end verification and demo
+## 9. Integrated pixel and game verification
+
+- [ ] **Not Started** — Integrate the shared Rust/WebAssembly rasterizer into the player interface and the safe/unsafe server and audience paths. Compare full-frame server and browser pixels for fixed ordered logs, both halves, clipping, live drawing and replay; test reveal and resizing.
+- [ ] **Not Started** — Exercise the complete local game with two players, audience and admin, including real-connection privacy, reconnect, deadline, reset and reveal. Resolve any differences before the device rehearsal.
+
+**Acceptance:** integrated full-frame comparisons agree and the local game passes its real-connection lifecycle and privacy checks.
+
+## 10. End-to-end verification and demo
 
 - [ ] **Not Started** — Run formatting, linting and full automated tests; record toolchain, OS, commands and any unavailable checks. Verify release builds on all demo machines.
+- [ ] **Not Started** — Verify the prototype and final game on the teammate's macOS laptop, including browser pointer input and the audience client where applicable; record versions and results.
 - [ ] **Not Started** — Test the Cloudflare tunnel and chosen fallback with the actual three laptops, networks and classroom display. Verify executable compatibility and connection setup; then exercise connection loss, token-based rejoin, drawing by the other player during absence, seam clipping, deadline, prompt reveal and full-canvas reveal on both players' screens.
 - [ ] **Not Started** — Compare audience halves with the corresponding player views and compare live pixels against a replay from accepted logs. Record known limitations, including in-memory recovery and any chosen retry/deduplication semantics.
 - [ ] **Not Started** — Write README setup/run instructions and a timed demo script: launch server, tunnel, audience and local admin; have both players join; start the round from admin; demonstrate drawing, reconnect and reveal. Include the connectivity fallback and a concise safety explanation. Rehearse and record unresolved issues.

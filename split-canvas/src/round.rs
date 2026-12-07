@@ -165,6 +165,20 @@ impl Round {
         self.slots[Self::slot(half)] = Some(id);
         Ok(())
     }
+    /// Forget a disconnected, unassigned session, freeing room in the lobby.
+    pub fn forget(&mut self, id: SessionId) -> Result<(), &'static str> {
+        if self.half(id).is_some() {
+            return Err("session assigned");
+        }
+        match self.sessions.get(&id) {
+            Some(session) if session.connected => Err("session connected"),
+            Some(_) => {
+                self.sessions.remove(&id);
+                Ok(())
+            }
+            None => Err("unknown session"),
+        }
+    }
     /// Removal invalidates the session; an old token must not map to it again.
     pub fn remove(&mut self, half: Half) -> Result<SessionId, &'static str> {
         if self.phase != Phase::Lobby {

@@ -4,9 +4,16 @@
 //! **Trust boundary.** Every [`Handle`] method is trusted server code. Session IDs
 //! and connection generations are issued only by this loop and wrapped in
 //! [`ConnectionId`], whose fields callers cannot set. Client JSON never selects a
-//! session, generation, half or sequence number. Phase 6 must authenticate a
-//! session token before calling [`Handle::resume`], and Phase 8 must authenticate
-//! the presenter before calling the admin methods.
+//! session, generation, half or sequence number. A session is resumed only with
+//! its [`SessionToken`]: 256 random bits, issued once in `ServerMessage::Joined`
+//! and never logged. Phase 8 must authenticate the presenter before calling the
+//! admin methods.
+//!
+//! **Tokens.** Resuming with a token while its session is still connected
+//! replaces the old connection, which first receives `Error { code: "replaced" }`.
+//! Removing a player forgets the session and its token, so an old token cannot
+//! reclaim the slot. When the lobby is full, the oldest disconnected, unassigned
+//! session is forgotten to make room.
 //!
 //! **Ordering.** Each connection has one bounded outbound queue. The loop pushes
 //! every message for that connection in the order the round produced it, replays
@@ -22,7 +29,11 @@ use crate::{
     rasterizer::Framebuffer,
     round::{Delivery, Generation, Round, SessionId},
 };
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+    time::Duration,
+};
 use tokio::{
     sync::{mpsc, oneshot},
     time::{sleep_until, Instant},
@@ -31,7 +42,8 @@ use tokio::{
 pub const DEFAULT_ROUND_DURATION: Duration = Duration::from_secs(90);
 /// About 120 segments per second from each player for a 90-second round.
 pub const DEFAULT_MAX_STROKES: usize = 20_000;
-/// Total sessions ever admitted and not removed, connected or not.
+/// Sessions remembered at once, connected or not. A join beyond this evicts
+/// the oldest disconnected, unassigned session, or fails if there is none.
 pub const MAX_SESSIONS: usize = 32;
 /// Messages that frame a replay: RoundState, Prompt, ReplayStart,
 /// ReplayComplete and RoundEnded, with headroom.
@@ -93,6 +105,29 @@ impl ConnectionId {
     }
 }
 
+/// Secret that resumes a session: 32 random bytes as 64 hex characters. Its
+/// `Debug` output is redacted so it cannot reach a log by accident.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionToken(String);
+
+impl SessionToken {
+    fn generate() -> Result<Self, &'static str> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|_| "random source unavailable")?;
+        Ok(Self(bytes.iter().map(|b| format!("{b:02x}")).collect()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SessionToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionToken(<redacted>)")
+    }
+}
+
 /// Returned by join and resume. The network layer forwards `outbound` to the
 /// socket in order and reports the end of the socket with [`Handle::disconnect`].
 /// The queue closes when the loop replaces, removes or drops the connection.
@@ -123,10 +158,10 @@ type Reply<T> = oneshot::Sender<Result<T, &'static str>>;
 enum Command {
     Join {
         name: String,
-        reply: Reply<Connection>,
+        reply: Reply<(Connection, SessionToken)>,
     },
     Resume {
-        session: SessionId,
+        token: String,
         reply: Reply<Connection>,
     },
     Message {
@@ -173,7 +208,8 @@ pub fn spawn(config: Config) -> Result<Handle, &'static str> {
         config,
         round: Round::new(),
         framebuffer: blank(),
-        names: BTreeMap::new(),
+        sessions: BTreeMap::new(),
+        tokens: HashMap::new(),
         connections: BTreeMap::new(),
         next_session: 1,
     };
@@ -198,17 +234,17 @@ impl Handle {
         self.commands.send(command).await.map_err(|_| STOPPED)
     }
 
-    /// Admit a new lobby session. Its queue starts with the current round state,
-    /// including the audience replay if a round is under way.
-    pub async fn join(&self, name: String) -> Result<Connection, &'static str> {
+    /// Admit a new lobby session. Its queue starts with `Joined { token }`, then
+    /// the current round state, including the audience replay if a round is
+    /// under way. The token is also returned for in-process callers.
+    pub async fn join(&self, name: String) -> Result<(Connection, SessionToken), &'static str> {
         self.request(|reply| Command::Join { name, reply }).await
     }
 
-    /// Replace a session's connection and replay its authorized view. The caller
-    /// must already have authenticated the session; the old queue closes.
-    pub async fn resume(&self, session: SessionId) -> Result<Connection, &'static str> {
-        self.request(|reply| Command::Resume { session, reply })
-            .await
+    /// Resume the session that owns `token` on a new connection and replay its
+    /// authorized view. Any previous connection of the session is replaced.
+    pub async fn resume(&self, token: String) -> Result<Connection, &'static str> {
+        self.request(|reply| Command::Resume { token, reply }).await
     }
 
     /// Submit a parsed client message. A rejection is sent to the connection as
@@ -266,11 +302,17 @@ struct Outbound {
     queue: mpsc::Sender<ServerMessage>,
 }
 
+struct SessionInfo {
+    name: String,
+    token: String,
+}
+
 struct Actor {
     config: Config,
     round: Round,
     framebuffer: Framebuffer,
-    names: BTreeMap<SessionId, String>,
+    sessions: BTreeMap<SessionId, SessionInfo>,
+    tokens: HashMap<String, SessionId>,
     connections: BTreeMap<SessionId, Outbound>,
     next_session: SessionId,
 }
@@ -314,8 +356,8 @@ impl Actor {
             Command::Join { name, reply } => {
                 let _ = reply.send(self.join(name));
             }
-            Command::Resume { session, reply } => {
-                let _ = reply.send(self.resume(session));
+            Command::Resume { token, reply } => {
+                let _ = reply.send(self.resume(&token));
             }
             Command::Message { from, message } => self.message(from, message),
             Command::Disconnect { from } => {
@@ -352,26 +394,70 @@ impl Actor {
         }
     }
 
-    fn join(&mut self, name: String) -> Result<Connection, &'static str> {
+    fn join(&mut self, name: String) -> Result<(Connection, SessionToken), &'static str> {
         validate_name(&name)?;
-        if self.names.len() >= MAX_SESSIONS {
-            return Err("server full");
+        if self.sessions.len() >= MAX_SESSIONS {
+            self.evict_abandoned()?;
+        }
+        let token = SessionToken::generate()?;
+        if self.tokens.contains_key(token.as_str()) {
+            return Err("token collision");
         }
         let session = self.next_session;
         self.next_session = session.checked_add(1).ok_or("session id overflow")?;
         let generation = self.round.join(session)?;
-        self.names.insert(session, name.trim().to_owned());
+        self.tokens.insert(token.0.clone(), session);
+        self.sessions.insert(
+            session,
+            SessionInfo {
+                name: name.trim().to_owned(),
+                token: token.0.clone(),
+            },
+        );
         let connection = self.attach(session, generation);
-        let snapshot = self.round.snapshot(session);
-        self.dispatch(snapshot);
-        Ok(connection)
+        let mut out = vec![Delivery {
+            session,
+            generation,
+            message: ServerMessage::Joined {
+                token: token.0.clone(),
+            },
+        }];
+        out.extend(self.round.snapshot(session));
+        self.dispatch(out);
+        Ok((connection, token))
     }
 
-    fn resume(&mut self, session: SessionId) -> Result<Connection, &'static str> {
-        if !self.names.contains_key(&session) {
-            return Err("unknown session");
+    fn evict_abandoned(&mut self) -> Result<(), &'static str> {
+        let oldest = self
+            .sessions
+            .keys()
+            .copied()
+            .find(|&id| {
+                !self.connections.contains_key(&id) && self.round.assigned_half(id).is_none()
+            })
+            .ok_or("server full")?;
+        self.round.forget(oldest)?;
+        self.forget(oldest);
+        Ok(())
+    }
+
+    /// Drop a session's name, token and connection; the round must already
+    /// have released it.
+    fn forget(&mut self, session: SessionId) {
+        if let Some(info) = self.sessions.remove(&session) {
+            self.tokens.remove(&info.token);
         }
+        self.connections.remove(&session);
+    }
+
+    fn resume(&mut self, token: &str) -> Result<Connection, &'static str> {
+        let session = *self.tokens.get(token).ok_or("invalid token")?;
         let (generation, out) = self.round.reconnect(session, now())?;
+        if let Some(old) = self.connections.get(&session) {
+            let _ = old.queue.try_send(ServerMessage::Error {
+                code: "replaced".into(),
+            });
+        }
         // Replacing the entry drops the old queue, which closes the old connection.
         // Deliveries addressed to the old generation are then discarded.
         let connection = self.attach(session, generation);
@@ -457,12 +543,12 @@ impl Actor {
 
     fn remove(&mut self, half: Half) -> Result<SessionId, &'static str> {
         let session = self.round.remove(half)?;
-        self.names.remove(&session);
-        if let Some(connection) = self.connections.remove(&session) {
+        if let Some(connection) = self.connections.get(&session) {
             let _ = connection.queue.try_send(ServerMessage::Error {
                 code: "removed".into(),
             });
         }
+        self.forget(session);
         Ok(session)
     }
 
@@ -483,11 +569,11 @@ impl Actor {
             phase: self.round.phase(),
             round_id: self.round.round_id(),
             sessions: self
-                .names
+                .sessions
                 .iter()
-                .map(|(&session, name)| SessionStatus {
+                .map(|(&session, info)| SessionStatus {
                     session,
-                    name: name.clone(),
+                    name: info.name.clone(),
                     connected: self.connections.contains_key(&session),
                     half: self.round.assigned_half(session),
                 })

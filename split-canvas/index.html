@@ -3,46 +3,197 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Split Canvas browser prototype</title>
+  <title>Split Canvas</title>
   <style>
-    body { font-family: sans-serif; margin: 1.5rem; }
-    canvas { border: 1px solid #555; max-width: 100%; height: auto; touch-action: none; }
+    body { font-family: sans-serif; margin: 1rem; }
+    canvas { display: block; width: 100%; max-width: 1024px; height: auto; border: 1px solid #555; touch-action: none; }
+    .error { color: #b00020; min-height: 1.2em; }
+    [hidden] { display: none !important; }
   </style>
 </head>
 <body>
-  <h1>Browser drawing prototype</h1>
+  <h1>Split Canvas</h1>
+  <form id="join" hidden>
+    <label>Display name <input id="name" maxlength="40" required autocomplete="nickname"></label>
+    <button>Join</button>
+  </form>
   <p id="status">Connecting…</p>
-  <p>Drag to send dots to every connected window. This is not the game.</p>
-  <canvas id="canvas" width="640" height="480"></canvas>
+  <p id="role"></p>
+  <p id="prompt"></p>
+  <p id="error" class="error"></p>
+  <canvas id="canvas" width="1024" height="768"></canvas>
+  <p><small>Minimal Phase 6 client: black 6-pixel brush. The full player interface comes in Phase 8.</small></p>
   <script>
-    const canvas = document.getElementById('canvas');
-    const context = canvas.getContext('2d');
-    const status = document.getElementById('status');
-    const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
-    socket.onopen = () => { status.textContent = 'Connected'; };
-    socket.onclose = () => { status.textContent = 'Disconnected; refresh to reconnect'; };
-    socket.onerror = () => { status.textContent = 'Connection error'; };
-    socket.onmessage = event => {
-      const parts = event.data.split(',');
-      if (parts.length !== 2) return;
-      const [x, y] = parts.map(Number);
-      if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) return;
-      context.beginPath();
-      context.arc(x * canvas.width, y * canvas.height, 3, 0, Math.PI * 2);
-      context.fill();
-    };
-    let drawing = false;
-    function sendPoint(event) {
-      if (socket.readyState !== WebSocket.OPEN) return;
-      const bounds = canvas.getBoundingClientRect();
-      const x = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
-      const y = Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height));
-      socket.send(`${x},${y}`);
+  'use strict';
+  const WIDTH = 1024, HEIGHT = 768, SPLIT = WIDTH / 2;
+  // Per-tab storage: survives a reload or dropped connection, and two tabs stay
+  // separate sessions. The token never goes in a URL.
+  const TOKEN_KEY = 'split-canvas-token';
+  const COLORS = { black: '#000', red: '#f00', blue: '#00f', green: '#008000', white: '#fff' };
+  const $ = id => document.getElementById(id);
+  const canvas = $('canvas'), ctx = canvas.getContext('2d');
+
+  let socket = null, retryDelay = 500, stopped = false;
+  let roundId = 0, phase = 'lobby', half = null, nextCommand = 1;
+
+  function clear() { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, WIDTH, HEIGHT); }
+
+  // Canvas 2D approximation of the reference rasterizer (Phase 9 replaces it
+  // with the WebAssembly one). Integer coordinates are pixel centers.
+  function drawStroke(author, stroke) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(author === 'left' ? 0 : SPLIT, 0, SPLIT, HEIGHT);
+    ctx.clip();
+    ctx.strokeStyle = COLORS[stroke.color] || '#000';
+    ctx.lineWidth = stroke.width;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(stroke.start.x + 0.5, stroke.start.y + 0.5);
+    ctx.lineTo(stroke.end.x + 0.5, stroke.end.y + 0.5);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function showRole() {
+    const where = half ? `You draw on the ${half.toUpperCase()} half.` : 'You are watching.';
+    const what = { lobby: 'Waiting in the lobby for the presenter.', drawing: 'Round in progress.', ended: 'Round over.' }[phase];
+    $('role').textContent = `${what} ${where}`;
+  }
+
+  function onError(code) {
+    if (code === 'invalid token' || code === 'removed') {
+      sessionStorage.removeItem(TOKEN_KEY);
+      $('error').textContent = code === 'removed' ? 'The presenter removed you. Join again to return to the lobby.' : '';
+    } else if (code === 'replaced') {
+      stopped = true;
+      $('status').textContent = 'This session was opened in another tab or window. Close this one.';
+    } else {
+      $('error').textContent = `Server: ${code}`;
     }
-    canvas.addEventListener('pointerdown', event => { drawing = true; canvas.setPointerCapture(event.pointerId); sendPoint(event); });
-    canvas.addEventListener('pointermove', event => { if (drawing) sendPoint(event); });
-    canvas.addEventListener('pointerup', () => { drawing = false; });
-    canvas.addEventListener('pointercancel', () => { drawing = false; });
+  }
+
+  function handle(m) {
+    switch (m.type) {
+      case 'joined':
+        sessionStorage.setItem(TOKEN_KEY, m.token);
+        break;
+      case 'round_state':
+        if (m.phase === 'lobby' || m.round_id !== roundId) { clear(); $('prompt').textContent = ''; }
+        roundId = m.round_id; phase = m.phase; half = m.half;
+        showRole();
+        break;
+      case 'prompt':
+        $('prompt').textContent = `Draw: ${m.text}`;
+        break;
+      case 'replay_start':
+        clear();
+        break;
+      case 'stroke_accepted':
+        drawStroke(m.author, m.stroke);
+        // After a reload, continue command IDs past the ones already accepted.
+        if (m.author === half) nextCommand = Math.max(nextCommand, m.command_id + 1);
+        break;
+      case 'round_ended':
+        phase = 'ended';
+        $('prompt').textContent = `The prompt was: ${m.prompt}`;
+        showRole();
+        break;
+      case 'error':
+        onError(m.code);
+        break;
+    }
+  }
+
+  function connect(hello) {
+    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
+    socket = ws;
+    $('status').textContent = 'Connecting…';
+    ws.onopen = () => {
+      retryDelay = 500;
+      $('status').textContent = 'Connected';
+      ws.send(JSON.stringify({ version: 1, message: hello }));
+    };
+    ws.onmessage = event => {
+      let envelope;
+      try { envelope = JSON.parse(event.data); } catch { return; }
+      if (envelope.version === 1) handle(envelope.message);
+    };
+    ws.onclose = () => {
+      if (socket !== ws) return;
+      socket = null;
+      if (stopped) return;
+      if (!sessionStorage.getItem(TOKEN_KEY)) { showJoin(); return; }
+      $('status').textContent = 'Disconnected; reconnecting…';
+      setTimeout(resume, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 5000);
+    };
+  }
+
+  function resume() {
+    const token = sessionStorage.getItem(TOKEN_KEY);
+    if (token) connect({ type: 'resume', token }); else showJoin();
+  }
+
+  function showJoin() {
+    $('status').textContent = 'Not joined';
+    $('join').hidden = false;
+    $('name').focus();
+  }
+
+  $('join').addEventListener('submit', event => {
+    event.preventDefault();
+    const name = $('name').value.trim();
+    if (!name) return;
+    $('join').hidden = true;
+    $('error').textContent = '';
+    stopped = false;
+    connect({ type: 'join', name });
+  });
+
+  // Input: segments in canvas coordinates, clamped to the assigned half and
+  // sent at most every 12 ms. Only server-accepted strokes are drawn.
+  let last = null, lastSent = 0;
+  const canDraw = () => socket && socket.readyState === WebSocket.OPEN && phase === 'drawing' && half;
+  function point(event) {
+    const r = canvas.getBoundingClientRect();
+    const x = Math.floor((event.clientX - r.left) * WIDTH / r.width);
+    const y = Math.floor((event.clientY - r.top) * HEIGHT / r.height);
+    const [lo, hi] = half === 'left' ? [0, SPLIT - 1] : [SPLIT, WIDTH - 1];
+    return { x: Math.min(Math.max(x, lo), hi), y: Math.min(Math.max(y, 0), HEIGHT - 1) };
+  }
+  function sendSegment(start, end) {
+    socket.send(JSON.stringify({ version: 1, message: {
+      type: 'submit_stroke', round_id: roundId, command_id: nextCommand++,
+      stroke: { start, end, color: 'black', width: 6 },
+    } }));
+    lastSent = performance.now();
+  }
+  canvas.addEventListener('pointerdown', event => {
+    if (!canDraw()) return;
+    canvas.setPointerCapture(event.pointerId);
+    last = point(event);
+    sendSegment(last, last);
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (!last || !canDraw() || performance.now() - lastSent < 12) return;
+    const p = point(event);
+    if (p.x === last.x && p.y === last.y) return;
+    sendSegment(last, p);
+    last = p;
+  });
+  function finish(event) {
+    if (last && canDraw()) {
+      const p = point(event);
+      if (p.x !== last.x || p.y !== last.y) sendSegment(last, p);
+    }
+    last = null;
+  }
+  canvas.addEventListener('pointerup', finish);
+  canvas.addEventListener('pointercancel', () => { last = null; });
+
+  clear();
+  resume();
   </script>
 </body>
 </html>

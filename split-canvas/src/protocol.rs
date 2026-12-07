@@ -138,9 +138,13 @@ pub fn parse_client(bytes: &[u8]) -> Result<ClientMessage, &'static str> {
 
 pub const MAX_NAME_CHARS: usize = 256;
 
-/// Display names are labels, not credentials: non-blank and bounded.
+/// Display names are labels, not credentials: non-blank, bounded and free of
+/// control characters, so they are safe to print in a terminal or a page.
 pub fn validate_name(name: &str) -> Result<(), &'static str> {
-    if name.trim().is_empty() || name.chars().count() > MAX_NAME_CHARS {
+    if name.trim().is_empty()
+        || name.chars().count() > MAX_NAME_CHARS
+        || name.chars().any(char::is_control)
+    {
         Err("invalid name")
     } else {
         Ok(())

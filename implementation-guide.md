@@ -2,7 +2,7 @@
 
 Status key: **Not Started**, In Progress, Blocked, Done. Every task starts Not Started; mark Done only after its acceptance checks pass. This is an implementation plan, not a claim that code exists.
 
-**Current state:** Phases 1–4 are complete as foundation milestones: the team reviewed the design, the prototype was confirmed on Windows and macOS, and shared protocol, safe rasterizer and round-state components have been implemented and tested. Phase 5 is complete: an authoritative event loop (`src/game.rs`) now runs the round, timer and safe framebuffer and is tested with internal connections, but no real client is connected to it yet; the running server binary is still the dot prototype. Begin Phase 6 next. Final-game macOS, real-device and deployment checks remain in Phase 10.
+**Current state:** Phases 1–4 are complete as foundation milestones: the team reviewed the design, the prototype was confirmed on Windows and macOS, and shared protocol, safe rasterizer and round-state components have been implemented and tested. Phases 5–6 are complete: the server binary now runs the real game through one authoritative event loop (`src/game.rs`), with WebSocket clients, session tokens, reconnect, rate and size limits, and a presenter console on its terminal. The browser page and audience window are minimal clients for the new protocol; the full interfaces and admin page are Phase 8, and the WebAssembly rasterizer is not yet used by the player page (Phase 9). Begin Phase 7 or 8 next. Final-game macOS, real-device and deployment checks remain in Phase 10.
 
 Phases 1–4 cover standalone components; marking them done does not mean the demo is complete. Integration, security, cross-device verification and deployment are explicit later milestones below.
 
@@ -64,33 +64,33 @@ The proposed stack and first-pass rules are documented in `phase1-architecture.m
 
 **Acceptance met:** the team reviewed message recipients, round lifecycle and framebuffer ownership, and confirmed the local Windows prototype.
 
-### Run the phase 1 prototype locally
+### Run the game locally
 
-This checks browser pointer input, WebSocket broadcast and a read-only Rust audience window on one computer. Install Rust and Cargo first. From the `rust-project` folder:
+This runs the real game on one computer: the server with its presenter console, two browser players and the read-only Rust audience window. Install Rust and Cargo first. From the `rust-project` folder:
 
-1. In the first terminal, start the relay and leave it running:
+1. In the first terminal, start the server and leave it running. `--seconds 30` gives short rounds for testing (default 90):
 
    ```sh
    cd split-canvas
-   cargo run --bin server
+   cargo run --bin server -- --seconds 30
    ```
 
-   Wait for `Browser prototype: http://127.0.0.1:8080/`. The first build may take several minutes while Cargo downloads and compiles dependencies. If port 8080 is already in use, stop the conflicting process or update the prototype's bind address and browser URL.
+   Wait for `Game server: http://127.0.0.1:8080/`. If port 8080 is busy, stop the other process or add `--port 8090` and use that port below. This terminal is also the presenter console; type `help` there.
 
-2. In a second terminal, from `rust-project`, run:
+2. In a second terminal, open the audience window (add `ws://127.0.0.1:8090/ws` after `client` if you changed the port):
 
    ```sh
    cd split-canvas
    cargo run --bin client
    ```
 
-   This opens the read-only Rust audience window. The `client` name refers to this separate audience process; it is not the server.
+3. Open `http://127.0.0.1:8080/` in two browser tabs and join with two names. Each tab is its own session.
 
-3. Open `http://127.0.0.1:8080/` in two browser tabs or windows. The server provides the browser page; you open it yourself. The commands work in Windows PowerShell and macOS Terminal.
+4. In the server terminal, type `status` to see session numbers, then `assign 1 left`, `assign 2 right` and `start`. The audience window also joins as a session; leave it unassigned.
 
-4. Confirm each window reports `connected`. Drag in either browser: black dots should appear in both browsers and the Rust audience window. The Rust window cannot draw. Close the windows and press Ctrl+C in the server terminal when finished.
+5. Draw in each tab. Each player sees only their own half and the prompt; the audience window sees both halves and no prompt. Reload a tab mid-round: it reconnects to the same slot and restores its half. When time runs out, both tabs and the audience window show the full canvas and the prompt. Type `reset` to return to the lobby; press Ctrl+C to stop the server.
 
-This prototype broadcasts dots and has no roles, prompt privacy, admin controls, reconnect or game rules. Keep it on localhost; do not expose it through Cloudflare or an untrusted network. A successful local run does not verify cross-laptop networking, macOS compatibility, casting or the tunnel.
+Keep it on localhost until the Phase 10 tunnel test. A successful local run does not verify cross-laptop networking, casting or the tunnel.
 
 ## 2. Bootstrap and shared types
 
@@ -131,12 +131,14 @@ Notes for Phase 6: call `Handle::resume` only after checking a session token. `M
 
 ## 6. Add networking and reconnect
 
-- [ ] **Not Started** — Implement lobby joins with display names and server-generated unguessable session tokens. Persist tokens in browser storage, keep them out of URLs and logs, and use them to resume the session's current assignment. Names do not authenticate. Define behavior when a token is reused while an old connection is active, and ensure a removed player cannot reclaim the released slot or its private view with an old token.
-- [ ] **Not Started** — Implement reconnect as one serialized state-loop operation: queue the history authorized for the current phase and round state through a known sequence boundary, then queue later live updates on the same ordered connection. During drawing a player receives only their own history; after round end they may receive both halves. Define bounded outbound queues and disconnect slow clients rather than silently dropping ordered strokes.
-- [ ] **Not Started** — Handle duplicate or missing sequence numbers and reconnect interruption. If submissions can be retried, use a stable command ID and deduplicate server-side; otherwise document the delivery semantics and visible limitation.
-- [ ] **Not Started** — Write integration tests with real connections: presenter assigns two named sessions and leaves a third unassigned; disconnect A, continue B, reconnect A while strokes arrive, and verify A gets its authorized history and live updates in order. Verify removal/reassignment is rejected during an active round and succeeds in the lobby; test reconnecting with an old token, duplicate display names, audience catch-up, invalid tokens, round-end during reconnect and prompt visibility.
+- [x] **Done** — A `join` with a display name creates a session and returns `Joined { token }` first: 32 random bytes from the OS (`getrandom`), as 64 hex characters, redacted from `Debug` output and never logged. The browser keeps it in `sessionStorage`, so a reload or dropped connection resumes the same session while separate tabs stay separate; it never appears in a URL. Names are labels; duplicates are separate sessions. Resuming with a token that is still connected replaces the old connection, which receives `Error("replaced")` and stops reconnecting. Removal forgets the session and its token, so an old token gets `Error("invalid token")`. When 32 sessions exist, a join evicts the oldest disconnected, unassigned session; assigned players are never evicted.
+- [x] **Done** — Reconnect runs in the event loop as one operation: it ends the round first if the deadline has passed, then queues the round state, the prompt (to an assigned player during drawing), `ReplayStart`, the authorized history and `ReplayComplete { through_sequence }`, followed by live updates on the same queue. Outbound queues are bounded (a full replay fits); a client that falls behind is disconnected, keeps its slot and resumes with a fresh replay.
+- [x] **Done** — Delivery semantics: each connection is one ordered stream, and a client rebuilds its view from `ReplayStart` onward. Global sequence numbers have gaps for players during drawing (the other half's strokes); this is expected. Strokes are submitted at most once: the client does not retry, so a segment sent just as the connection drops may be lost, and the client only ever draws strokes the server accepted. Command IDs are unique per session and round, and duplicates are rejected; after a reload the page continues numbering from its highest accepted command ID.
+- [x] **Done** — `tests/net.rs` runs 4 tests over real WebSocket connections: two assigned players and an unassigned audience; the left player disconnects and resumes while the right player sends 20 strokes, then gets only its own history and live strokes in order; the audience sees all 22 sequences contiguously and no prompt; both players get the full canvas at the deadline, and a reconnect after the reveal restores both halves. Other tests cover invalid, replaced and removed tokens, duplicate names, removal and reassignment refused during a round and allowed in the lobby, late audience catch-up, the round ending during a disconnect, malformed and oversized messages, and rate limiting. All 27 tests passed 5 runs in a row.
 
-**Acceptance:** the reconnect race is tested, with no gaps, duplicates or premature cross-player disclosure under the selected protocol semantics; post-round reconnect restores both halves.
+The game listener accepts 16 KiB messages at most and 120 messages per second per connection after a 120-message burst; excess messages get `Error("rate limited")`. The first message must be `join` or `resume` within 10 seconds. No admin route exists on this listener; until Phase 8, presenter commands are typed into the server's terminal, which is reachable only on the host. The browser page and audience window are minimal clients (black 6-pixel brush, Canvas 2D drawing); Phase 8 builds the real interfaces and Phase 9 switches the page to the WebAssembly rasterizer.
+
+**Acceptance met:** the reconnect race is tested over real connections, with no gaps, duplicates or premature cross-player disclosure, and a post-round reconnect restores both halves.
 
 ## 7. Implement and audit the unsafe framebuffer
 

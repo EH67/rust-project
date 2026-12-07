@@ -1,7 +1,7 @@
 //! Event-loop tests on a paused Tokio clock: time moves only when a test advances
 //! it, or when every task is idle and the loop is waiting for its deadline timer.
 use split_canvas_phase1_prototype::{
-    game::{spawn, Config, Connection, Handle, Status},
+    game::{spawn, Config, Connection, Handle, SessionToken, Status, MAX_SESSIONS},
     protocol::{ClientMessage, Color, Half, Phase, Point, ServerMessage, Stroke, HEIGHT, WIDTH},
     rasterizer::Framebuffer,
 };
@@ -93,14 +93,15 @@ struct Game {
     left: Connection,
     right: Connection,
     audience: Connection,
+    left_token: SessionToken,
 }
 
 impl Game {
     async fn lobby(config: Config) -> Self {
         let handle = spawn(config).unwrap();
-        let left = handle.join("Ana".into()).await.unwrap();
-        let right = handle.join("Ben".into()).await.unwrap();
-        let audience = handle.join("Cam".into()).await.unwrap();
+        let (left, left_token) = handle.join("Ana".into()).await.unwrap();
+        let (right, _) = handle.join("Ben".into()).await.unwrap();
+        let (audience, _) = handle.join("Cam".into()).await.unwrap();
         handle.assign(left.id.session(), Half::Left).await.unwrap();
         handle
             .assign(right.id.session(), Half::Right)
@@ -111,6 +112,7 @@ impl Game {
             left,
             right,
             audience,
+            left_token,
         }
     }
 
@@ -118,6 +120,10 @@ impl Game {
         let game = Self::lobby(config).await;
         game.handle.start().await.unwrap();
         game
+    }
+
+    fn left_token(&self) -> String {
+        self.left_token.as_str().to_owned()
     }
 
     fn drain_all(&mut self) {
@@ -333,9 +339,10 @@ async fn stale_connections_and_duplicate_commands_are_rejected() {
     assert_eq!(accepted(&messages), [(1, Half::Left)]);
     assert_eq!(messages.last(), Some(&error("duplicate command")));
 
-    // Resume replaces the connection (Phase 6 calls it after token checks).
-    let mut left = g.handle.resume(old.session()).await.unwrap();
+    // Resuming with the token replaces the still-open connection.
+    let mut left = g.handle.resume(g.left_token()).await.unwrap();
     assert_ne!(left.id, old);
+    assert_eq!(drain(&mut g.left), [error("replaced")]);
     assert!(g.left.outbound.recv().await.is_none(), "old queue closed");
     let replay = drain(&mut left);
     assert_eq!(accepted(&replay), [(1, Half::Left)], "own half only");
@@ -384,8 +391,8 @@ async fn removed_player_is_closed_and_cannot_resume() {
     assert_eq!(drain(&mut g.left).last(), Some(&error("removed")));
     assert!(g.left.outbound.recv().await.is_none());
     assert_eq!(
-        g.handle.resume(session).await.err(),
-        Some("unknown session")
+        g.handle.resume(g.left_token()).await.err(),
+        Some("invalid token")
     );
     let status = sync(&g.handle).await;
     assert_eq!(status.sessions.len(), 2);
@@ -399,8 +406,8 @@ async fn slow_client_is_disconnected_instead_of_missing_messages() {
     config.outbound_capacity = 10;
     let mut g = Game::started(config).await;
     drain(&mut g.audience);
-    // The left client never reads: 4 lobby/start messages are already queued,
-    // then 2 acceptances and 8 "stroke limit reached" errors overflow 10.
+    // The left client never reads: Joined plus 4 lobby/start messages are
+    // queued, then 2 acceptances and 8 "stroke limit reached" errors overflow 10.
     let l = g.left.id;
     for command_id in 0..10 {
         g.handle
@@ -424,7 +431,7 @@ async fn slow_client_is_disconnected_instead_of_missing_messages() {
     );
 
     // The reserved slot resumes with a complete replay.
-    let mut left = g.handle.resume(l.session()).await.unwrap();
+    let mut left = g.handle.resume(g.left_token()).await.unwrap();
     assert_eq!(
         accepted(&drain(&mut left)),
         [(1, Half::Left), (2, Half::Left)]
@@ -454,5 +461,61 @@ async fn invalid_configuration_and_names_are_rejected() {
         handle.join("x".repeat(257)).await.err(),
         Some("invalid name")
     );
+    assert_eq!(
+        handle.join("tab\there".into()).await.err(),
+        Some("invalid name")
+    );
     assert!(sync(&handle).await.sessions.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_issues_a_unique_secret_token_first() {
+    let handle = spawn(config()).unwrap();
+    let (mut a, token_a) = handle.join("Ana".into()).await.unwrap();
+    let (_b, token_b) = handle.join("Ana".into()).await.unwrap();
+    assert_ne!(token_a, token_b, "duplicate names get separate sessions");
+    assert_eq!(token_a.as_str().len(), 64);
+    assert!(token_a.as_str().bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(!format!("{token_a:?}").contains(token_a.as_str()));
+    let first = a.outbound.recv().await.unwrap();
+    assert_eq!(
+        first,
+        ServerMessage::Joined {
+            token: token_a.as_str().into()
+        }
+    );
+    let status = sync(&handle).await;
+    assert_eq!(status.sessions.len(), 2);
+    assert!(status.sessions.iter().all(|s| s.name == "Ana"));
+    assert_eq!(
+        handle.resume("not a token".into()).await.err(),
+        Some("invalid token")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_lobby_evicts_the_oldest_abandoned_session() {
+    let g = Game::lobby(config()).await;
+    let mut others = Vec::new();
+    for i in 3..MAX_SESSIONS {
+        others.push(g.handle.join(format!("guest {i}")).await.unwrap());
+    }
+    assert_eq!(
+        g.handle.join("one too many".into()).await.err(),
+        Some("server full")
+    );
+
+    // Assigned players are kept even when disconnected; the audience is not.
+    g.handle.disconnect(g.left.id).await.unwrap();
+    g.handle.disconnect(g.audience.id).await.unwrap();
+    let (_late, _) = g.handle.join("late".into()).await.unwrap();
+    let status = sync(&g.handle).await;
+    assert_eq!(status.sessions.len(), MAX_SESSIONS);
+    assert!(status.sessions.iter().any(|s| s.name == "Ana"));
+    assert!(!status.sessions.iter().any(|s| s.name == "Cam"));
+    assert!(g.handle.resume(g.left_token()).await.is_ok());
+    assert_eq!(
+        g.handle.join("still full".into()).await.err(),
+        Some("server full")
+    );
 }

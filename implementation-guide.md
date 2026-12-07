@@ -2,7 +2,7 @@
 
 Status key: **Not Started**, In Progress, Blocked, Done. Every task starts Not Started; mark Done only after its acceptance checks pass. This is an implementation plan, not a claim that code exists.
 
-**Current state:** Phases 1–4 are complete as foundation milestones: the team reviewed the design, the Windows prototype was confirmed, and shared protocol, safe rasterizer and round-state components have been implemented and tested. These components are not yet integrated into the game server. Begin Phase 5 next. macOS, real-device and deployment checks remain in Phase 10.
+**Current state:** Phases 1–4 are complete as foundation milestones: the team reviewed the design, the prototype was confirmed on Windows and macOS, and shared protocol, safe rasterizer and round-state components have been implemented and tested. Phases 5–6 are complete: the server binary now runs the real game through one authoritative event loop (`src/game.rs`), with WebSocket clients, session tokens, reconnect, rate and size limits, and a presenter console on its terminal. The browser page and audience window are minimal clients for the new protocol; the full interfaces and admin page are Phase 8, and the WebAssembly rasterizer is not yet used by the player page (Phase 9). Phase 7 is implemented and tested: the server draws with the `unsafe` split framebuffer (`src/split_framebuffer.rs`, argued in `split-canvas/SAFETY.md`); it awaits a teammate's soundness review. Begin Phase 8 next. Final-game macOS, real-device and deployment checks remain in Phase 10.
 
 Phases 1–4 cover standalone components; marking them done does not mean the demo is complete. Integration, security, cross-device verification and deployment are explicit later milestones below.
 
@@ -39,7 +39,7 @@ For a fallback, test a phone hotspot or direct campus LAN if it permits peer con
 
 Only the host laptop needs `cloudflared`. A Quick Tunnel is free, needs no account or domain, and is intended for testing and demos. Install and test before class using [Cloudflare's downloads](https://developers.cloudflare.com/tunnel/downloads/) and [Quick Tunnel instructions](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/).
 
-- [ ] **Not Started** — On macOS, install Homebrew if needed, then run `brew install cloudflared` in Terminal and verify with `cloudflared --version`. Alternatively use the appropriate Darwin download from Cloudflare.
+- [x] **Done** — On macOS, install Homebrew if needed, then run `brew install cloudflared` in Terminal and verify with `cloudflared --version`. Alternatively use the appropriate Darwin download from Cloudflare. Installed on the teammate's macOS laptop: `cloudflared version 2026.12.0`.
 - [ ] **Not Started** — On Windows, download the appropriate Windows executable or MSI from Cloudflare's downloads page. For the executable, rename it `cloudflared.exe`, open PowerShell in its folder, and verify with `.\cloudflared.exe --version`. Cloudflare notes Windows installations do not automatically update.
 - [ ] **Not Started** — Start the completed game server on `127.0.0.1:8080`. In a second terminal, run `cloudflared tunnel --url http://localhost:8080` on macOS or `.\cloudflared.exe tunnel --url http://localhost:8080` from the executable's directory on Windows. Keep both processes running. Supply the printed `https://...trycloudflare.com` URL to the player clients; connect the audience client locally. Use the real server's port if different.
 - [ ] **Not Started** — Test both player clients through the URL, including WebSocket connection, live drawing, reconnect and reveal, from actual networks and machines. The URL changes on restart, Quick Tunnels have no uptime guarantee, and campus restrictions may block outbound tunnel connections. Rehearse a fallback; stop the tunnel with Ctrl+C after the demo.
@@ -59,38 +59,38 @@ The proposed stack and first-pass rules are documented in `phase1-architecture.m
 
 - [x] **Done** — The team reviewed and approved the session resume and reset/lobby rules in `phase1-architecture.md`. Player removal and replacement are allowed only in the lobby.
 - [x] **Done** — The team reviewed and approved the documented lifecycle, 90-second default, prompt source, roles and disconnect behavior.
-- [x] **Done** — The user confirmed the local Windows prototype works as expected, including the audience window. The teammate's macOS check and actual-device, TLS/tunnel and casting checks are in Phase 10.
+- [x] **Done** — The user confirmed the local Windows prototype works as expected, including the audience window. The teammate also confirmed it locally on macOS 26.6.2 (Apple silicon, Rust 1.98.0): server, read-only audience window and drawing in two browser tabs. Actual-device, TLS/tunnel and casting checks are in Phase 10.
 - [x] **Done** — The team approved the 1024 × 768 canvas and proposed bounds, palette and limits. The coverage rule is documented and implemented by the Phase 3 reference rasterizer.
 
 **Acceptance met:** the team reviewed message recipients, round lifecycle and framebuffer ownership, and confirmed the local Windows prototype.
 
-### Run the phase 1 prototype locally
+### Run the game locally
 
-This checks browser pointer input, WebSocket broadcast and a read-only Rust audience window on one computer. Install Rust and Cargo first. From the `rust-project` folder:
+This runs the real game on one computer: the server with its presenter console, two browser players and the read-only Rust audience window. Install Rust and Cargo first. From the `rust-project` folder:
 
-1. In the first terminal, start the relay and leave it running:
+1. In the first terminal, start the server and leave it running. `--seconds 30` gives short rounds for testing (default 90):
 
    ```sh
    cd split-canvas
-   cargo run --bin server
+   cargo run --bin server -- --seconds 30
    ```
 
-   Wait for `Browser prototype: http://127.0.0.1:8080/`. The first build may take several minutes while Cargo downloads and compiles dependencies. If port 8080 is already in use, stop the conflicting process or update the prototype's bind address and browser URL.
+   Wait for `Game server: http://127.0.0.1:8080/`. If port 8080 is busy, stop the other process or add `--port 8090` and use that port below. This terminal is also the presenter console; type `help` there.
 
-2. In a second terminal, from `rust-project`, run:
+2. In a second terminal, open the audience window (add `ws://127.0.0.1:8090/ws` after `client` if you changed the port):
 
    ```sh
    cd split-canvas
    cargo run --bin client
    ```
 
-   This opens the read-only Rust audience window. The `client` name refers to this separate audience process; it is not the server.
+3. Open `http://127.0.0.1:8080/` in two browser tabs and join with two names. Each tab is its own session.
 
-3. Open `http://127.0.0.1:8080/` in two browser tabs or windows. The server provides the browser page; you open it yourself. The commands work in Windows PowerShell and macOS Terminal.
+4. In the server terminal, type `status` to see session numbers, then `assign 1 left`, `assign 2 right` and `start`. The audience window also joins as a session; leave it unassigned.
 
-4. Confirm each window reports `connected`. Drag in either browser: black dots should appear in both browsers and the Rust audience window. The Rust window cannot draw. Close the windows and press Ctrl+C in the server terminal when finished.
+5. Draw in each tab. Each player sees only their own half and the prompt; the audience window sees both halves and no prompt. Reload a tab mid-round: it reconnects to the same slot and restores its half. When time runs out, both tabs and the audience window show the full canvas and the prompt. Type `reset` to return to the lobby; press Ctrl+C to stop the server.
 
-This prototype broadcasts dots and has no roles, prompt privacy, admin controls, reconnect or game rules. Keep it on localhost; do not expose it through Cloudflare or an untrusted network. A successful local run does not verify cross-laptop networking, macOS compatibility, casting or the tunnel.
+Keep it on localhost until the Phase 10 tunnel test. A successful local run does not verify cross-laptop networking, casting or the tunnel.
 
 ## 2. Bootstrap and shared types
 
@@ -111,7 +111,7 @@ This prototype broadcasts dots and has no roles, prompt privacy, admin controls,
 
 ## 4. Implement standalone round-state logic
 
-- [x] **Done** — Added a standalone serialized `Round` state machine for joins, slots, strokes, disconnects, reconnects and deadlines, including per-session command ID rejection. The server event loop and network integration are in Phases 5–6.
+- [x] **Done** — Added a standalone serialized `Round` state machine for joins, slots, strokes, disconnects, reconnects and deadlines, including per-session command ID rejection. The server event loop and network integration are in Phases 5–6. Later, connection state (connected or not, and which connection is current) moved into `game.rs` alone; `Round` keeps members, slots and the game rules.
 - [x] **Done** — The state machine accepts an injected monotonic timestamp at its serialized decision point and rejects strokes processed at or after the deadline, even if queued earlier. The boundary is tested; the eventual event loop must provide the server clock.
 - [x] **Done** — The state machine generates ordered, role-filtered deliveries and tests prompt and stroke privacy and continued drawing during disconnect. Actual delivery and queue ordering are in Phase 6.
 - [x] **Done** — The state machine ends once, freezes its ordered log, and generates a full replay and prompt reveal; reset aborts without revealing. State tests cover deadline and reconnect boundaries. Client reveal and real connection races are in Phases 6 and 9.
@@ -120,32 +120,35 @@ This prototype broadcasts dots and has no roles, prompt privacy, admin controls,
 
 ## 5. Integrate the authoritative server
 
-- [ ] **Not Started** — Put the existing `Round` state behind a single server-owned event loop. Route parsed, validated protocol commands and presenter actions through it; use the server's monotonic clock and schedule the deadline even when no strokes arrive.
-- [ ] **Not Started** — Connect the safe reference framebuffer to accepted strokes in sequence order. Keep this baseline available for comparison with the later unsafe implementation. Handle reset and replay without exposing private data.
-- [ ] **Not Started** — Define the event loop's trusted session and connection-generation boundary and ordered delivery interface. Reject stale connections and duplicate commands; authenticate and connect real clients in Phase 6.
-- [ ] **Not Started** — Test the event loop and timer with controlled clocks and internal test connections, including deadline boundaries, start/reset races, private deliveries and prompt reveal. The old dot relay remains only a prototype until the new server is connected.
+- [x] **Done** — `src/game.rs` puts `Round` behind one Tokio task that owns it. Client messages and presenter actions (assign, remove, start, reset) arrive as commands through a `Handle`. The loop reads Tokio's monotonic clock and sleeps until the round deadline, so a round ends even with no traffic; an elapsed deadline is handled before any queued command. Prompts come from a presenter-provided list, used in order.
+- [x] **Done** — The loop owns the safe reference `Framebuffer`, applies each accepted stroke in sequence order, and clears it on start and reset. `Handle::framebuffer` returns a copy for trusted local code only, since it holds both halves. Reset aborts without revealing the prompt or strokes.
+- [x] **Done** — Session IDs and connection generations are issued only by the loop, inside a `ConnectionId` callers cannot construct. Each connection has one bounded outbound queue that receives its messages in order, replays included. Messages from a replaced connection are ignored; duplicate command IDs, late strokes and `join`/`resume` on an open connection get an `Error`. A full or closed queue disconnects that connection instead of skipping messages; a player's slot stays reserved.
+- [x] **Done** — `tests/game.rs` runs 9 tests on a paused clock with internal connections: a full private-then-revealed round, the deadline firing with no traffic, a stroke queued before but processed at the deadline, reset races and timer cancellation, start requirements, stale connections and duplicates, removal, slow-client disconnection and config/name validation. Server pixels match a client-side replay of the accepted strokes. Disabling the timer makes the no-traffic test fail.
 
-**Acceptance:** the integrated server processes a complete round through one authoritative event loop, enforces the deadline, maintains the safe framebuffer and produces ordered, role-filtered outputs in tests. Real client authentication and reconnect are Phase 6.
+**Acceptance met:** a complete round runs through one authoritative event loop in tests, with the deadline enforced, the safe framebuffer maintained and ordered, role-filtered output. The server binary is still the dot prototype until Phase 6 connects real clients.
+
+Notes for Phase 6: call `Handle::resume` only after checking a session token. `MAX_SESSIONS` (32) counts disconnected lobby sessions too, so a public URL needs a way to evict abandoned unassigned sessions. Each outbound queue holds a full replay (`max_strokes` plus framing), so the stroke cap and the per-session rate limit must stay in step.
 
 ## 6. Add networking and reconnect
 
-- [ ] **Not Started** — Implement lobby joins with display names and server-generated unguessable session tokens. Persist tokens in browser storage, keep them out of URLs and logs, and use them to resume the session's current assignment. Names do not authenticate. Define behavior when a token is reused while an old connection is active, and ensure a removed player cannot reclaim the released slot or its private view with an old token.
-- [ ] **Not Started** — Implement reconnect as one serialized state-loop operation: queue the history authorized for the current phase and round state through a known sequence boundary, then queue later live updates on the same ordered connection. During drawing a player receives only their own history; after round end they may receive both halves. Define bounded outbound queues and disconnect slow clients rather than silently dropping ordered strokes.
-- [ ] **Not Started** — Handle duplicate or missing sequence numbers and reconnect interruption. If submissions can be retried, use a stable command ID and deduplicate server-side; otherwise document the delivery semantics and visible limitation.
-- [ ] **Not Started** — Write integration tests with real connections: presenter assigns two named sessions and leaves a third unassigned; disconnect A, continue B, reconnect A while strokes arrive, and verify A gets its authorized history and live updates in order. Verify removal/reassignment is rejected during an active round and succeeds in the lobby; test reconnecting with an old token, duplicate display names, audience catch-up, invalid tokens, round-end during reconnect and prompt visibility.
+- [x] **Done** — `join` returns a 256-bit session token (`Joined { token }`), kept in the browser's `sessionStorage`, never in a URL or log. A reload or dropped connection resumes the same session. Resuming a live session replaces the old connection (`Error("replaced")`). Removal forgets the token. A full lobby (32 sessions) evicts the oldest disconnected, unassigned session.
+- [x] **Done** — Reconnect is one event-loop operation: round state, prompt (players only, during drawing), `ReplayStart`, the authorized history, `ReplayComplete`, then live updates on the same queue. A client whose queue fills is disconnected, keeps its slot and resumes with a fresh replay.
+- [x] **Done** — Each connection is one ordered stream. Strokes are sent at most once and drawn only when accepted; duplicate command IDs are rejected. Players see gaps in sequence numbers (the other half), which is expected.
+- [x] **Done** — `tests/net.rs` (4 tests, real sockets): reconnect while the other player draws, with no gaps, duplicates or leaks; reveal and post-round reconnect; late audience catch-up; token errors closing the socket; malformed, oversized and flooding input.
 
-**Acceptance:** the reconnect race is tested, with no gaps, duplicates or premature cross-player disclosure under the selected protocol semantics; post-round reconnect restores both halves.
+Limits on the game listener: 16 KiB messages, 120 messages/s per connection after a 120-message burst, `join` or `resume` within 10 s. Presenter commands are typed into the server's terminal until Phase 8. A player's canvas is their own half (512 × 768) until the round ends, then the combined picture. Both clients are minimal until Phase 8.
+
+**Acceptance met:** the reconnect race is tested over real connections, with no gaps, duplicates or premature cross-player disclosure, and a post-round reconnect restores both halves.
 
 ## 7. Implement and audit the unsafe framebuffer
 
-- [ ] **Not Started** — First write a safe baseline and define why the unsafe implementation is needed. Design a private `UnsafeCell`-backed framebuffer and two owner-bound, non-cloneable, non-forgeable half capabilities; prevent two live writers for the same half, including after reconnect or worker failure.
-- [ ] **Not Started** — Specify the safety proof before implementation: hazards, invariants, how construction establishes them, and how every public method maintains them. Cover checked allocation/index arithmetic, bounds, full brush clipping, aliasing, thread ownership, allocation lifetime, panic/shutdown, and the justification for any `unsafe impl Sync` or raw pointer access.
-- [ ] **Not Started** — Decide a snapshot protocol that never reads a pixel while any writer can mutate it. For example, pause/drain both workers through a known sequence barrier, acquire exclusive read access, copy the framebuffer, then resume. A sequence counter or relaxed atomic claim alone does not make concurrent reads safe.
-- [ ] **Not Started** — Implement the smallest unsafe boundary behind a safe API. Preserve same-half stroke ordering; scope or join worker threads before buffer destruction or unrestricted reading. Prevent tokens from being used with the wrong framebuffer and prevent unsafe aliases from escaping.
-- [ ] **Not Started** — Compare unsafe parallel output with the safe reference over deterministic stroke logs and varied interleavings, seam positions and odd dimensions. Test repeated claims, cross-owner misuse, panic/shutdown and snapshot barriers. Run Miri on compatible focused tests where available, and document its limits; stress tests and Miri do not prove soundness.
-- [ ] **Not Started** — Review every unsafe block and safety comment against the proof and HW3's `scheduler.rs`; independently review the API for soundness before exposing it. Benchmark against the safe baseline only after correctness; avoid claiming a speedup without measurements.
+- [x] **Done** — `split-canvas/SAFETY.md` holds the safety argument in HW3's format (hazards, invariants I1–I4, establish, maintain), written before the code. The safe `rasterizer::Framebuffer` stays the reference.
+- [x] **Done** — `src/split_framebuffer.rs` is the only `unsafe` code (two blocks plus `unsafe impl Sync`; `lib.rs` denies `unsafe` elsewhere). `claim(half)` returns the only `HalfWriter` for a half; it cannot be cloned or forged (`compile_fail` doc tests), and dropping it releases the half.
+- [x] **Done** — `renderer::ParallelRenderer` (safe) runs one worker thread per half. A snapshot borrows both writers back after each worker finishes its earlier jobs, so it holds exactly the strokes submitted before it. The event loop draws through it.
+- [x] **Done** — `tests/split_framebuffer.rs` (8 tests) and `tests/renderer.rs` (2 tests) compare against the reference across canvas sizes, seam strokes and thread interleavings. Miri passes under Stacked and Tree Borrows and over 8 scheduler seeds; with the claim flag weakened to `Relaxed` it reports the predicted data race.
+- [ ] **In Progress** — **Still needed:** Emily's independent review of `SAFETY.md` and the API. Benchmark (`cargo run --release --example bench_render`, 20,000 strokes): safe 18.2 ms, parallel 9.8 ms, about 1.85×, identical output.
 
-**Acceptance:** safe callers cannot create overlapping live writers or race a snapshot; reference comparisons and supported safety checks pass, and the safety argument is reviewable.
+**Acceptance:** safe callers cannot create overlapping live writers or race a snapshot; reference comparisons and supported safety checks pass, and the safety argument is reviewable. Met, except for the independent review.
 
 ## 8. Player, audience and admin interfaces
 
@@ -167,7 +170,8 @@ This prototype broadcasts dots and has no roles, prompt privacy, admin controls,
 ## 10. End-to-end verification and demo
 
 - [ ] **Not Started** — Run formatting, linting and full automated tests; record toolchain, OS, commands and any unavailable checks. Verify release builds on all demo machines.
-- [ ] **Not Started** — Verify the prototype and final game on the teammate's macOS laptop, including browser pointer input and the audience client where applicable; record versions and results.
+- [x] **Done** — Verified the phase 1 prototype locally on the teammate's macOS laptop: macOS 26.6.2 (arm64), Rust/Cargo 1.98.0; server, read-only audience window and browser pointer drawing in two tabs all worked. Browser name/version not yet recorded.
+- [ ] **Not Started** — Verify the final game on the teammate's macOS laptop, including browser pointer input and the audience client where applicable; record versions and results.
 - [ ] **Not Started** — Test the Cloudflare tunnel and chosen fallback with the actual three laptops, networks and classroom display. Verify executable compatibility and connection setup; then exercise connection loss, token-based rejoin, drawing by the other player during absence, seam clipping, deadline, prompt reveal and full-canvas reveal on both players' screens.
 - [ ] **Not Started** — Compare audience halves with the corresponding player views and compare live pixels against a replay from accepted logs. Record known limitations, including in-memory recovery and any chosen retry/deduplication semantics.
 - [ ] **Not Started** — Write README setup/run instructions and a timed demo script: launch server, tunnel, audience and local admin; have both players join; start the round from admin; demonstrate drawing, reconnect and reveal. Include the connectivity fallback and a concise safety explanation. Rehearse and record unresolved issues.

@@ -43,12 +43,12 @@ fn lifecycle_privacy_and_order() {
         .any(|m| matches!(m, ServerMessage::Prompt { .. })));
     assert!(r.assign(3, Half::Left).is_err());
     assert!(r.remove(Half::Left).is_err());
-    let (ok, out) = r.submit(1, 1, 1, 1, stroke(10), now);
+    let (ok, out) = r.submit(1, 1, 1, stroke(10), now);
     assert!(ok.is_ok());
     assert_eq!(messages(&out, 1).len(), 1);
     assert!(messages(&out, 2).is_empty());
     assert_eq!(messages(&out, 3).len(), 1);
-    let (ok, out) = r.submit(2, 1, 1, 1, stroke(600), now);
+    let (ok, out) = r.submit(2, 1, 1, stroke(600), now);
     assert!(ok.is_ok());
     assert!(matches!(
         messages(&out, 3)[0],
@@ -58,9 +58,9 @@ fn lifecycle_privacy_and_order() {
             ..
         }
     ));
-    assert!(r.submit(3, 1, 1, 1, stroke(10), now).0.is_err());
-    assert!(r.submit(1, 1, 1, 1, stroke(10), now).0.is_err());
-    assert!(r.submit(1, 1, 1, 2, stroke(600), now).0.is_err());
+    assert!(r.submit(3, 1, 1, stroke(10), now).0.is_err());
+    assert!(r.submit(1, 1, 1, stroke(10), now).0.is_err());
+    assert!(r.submit(1, 1, 2, stroke(600), now).0.is_err());
     let end = r.advance(now + Duration::from_secs(90));
     assert_eq!(r.phase(), Phase::Ended);
     assert_eq!(
@@ -75,20 +75,20 @@ fn lifecycle_privacy_and_order() {
     );
     assert!(r.advance(now + Duration::from_secs(91)).is_empty());
     assert!(r
-        .submit(1, 1, 1, 3, stroke(10), now + Duration::from_secs(91))
+        .submit(1, 1, 3, stroke(10), now + Duration::from_secs(91))
         .0
         .is_err());
 }
 
 #[test]
-fn reconnect_reserves_slot_filters_replay_and_invalidates_old_connection() {
+fn snapshot_after_an_absence_filters_replay_and_reveals_at_the_end() {
+    // Connection state lives in the event loop; the round only builds the
+    // authorized view a returning session should get.
     let now = Instant::now();
     let (mut r, _) = setup(now);
-    r.submit(1, 1, 1, 1, stroke(1), now).0.unwrap();
-    r.disconnect(1, 1).unwrap();
-    r.submit(2, 1, 1, 1, stroke(600), now).0.unwrap();
-    let (generation, out) = r.reconnect(1, now).unwrap();
-    assert_eq!(generation, 2);
+    r.submit(1, 1, 1, stroke(1), now).0.unwrap();
+    r.submit(2, 1, 1, stroke(600), now).0.unwrap();
+    let out = r.snapshot(1);
     assert_eq!(
         messages(&out, 1)
             .iter()
@@ -103,10 +103,9 @@ fn reconnect_reserves_slot_filters_replay_and_invalidates_old_connection() {
             ..
         }
     )));
-    assert!(r.submit(1, 1, 1, 2, stroke(1), now).0.is_err());
-    assert!(r.submit(1, 2, 1, 2, stroke(1), now).0.is_ok());
-    r.disconnect(1, 2).unwrap();
-    let (_, out) = r.reconnect(1, now + Duration::from_secs(90)).unwrap();
+    assert!(r.submit(1, 1, 2, stroke(1), now).0.is_ok());
+    r.advance(now + Duration::from_secs(90));
+    let out = r.snapshot(1);
     assert_eq!(
         messages(&out, 1)
             .iter()
@@ -123,7 +122,7 @@ fn reconnect_reserves_slot_filters_replay_and_invalidates_old_connection() {
 fn deadline_is_checked_on_submission_and_reset_aborts_without_reveal() {
     let now = Instant::now();
     let (mut r, _) = setup(now);
-    let (result, out) = r.submit(1, 1, 1, 1, stroke(1), now + Duration::from_secs(90));
+    let (result, out) = r.submit(1, 1, 1, stroke(1), now + Duration::from_secs(90));
     assert!(result.is_err());
     assert_eq!(r.phase(), Phase::Ended);
     assert!(out
@@ -142,22 +141,21 @@ fn deadline_is_checked_on_submission_and_reset_aborts_without_reveal() {
     assert!(r.advance(now + Duration::from_secs(11)).is_empty());
     r.assign(1, Half::Left).unwrap();
     assert_eq!(r.remove(Half::Left).unwrap(), 1);
-    assert!(r.reconnect(1, now).is_err());
+    assert!(r.snapshot(1).is_empty(), "removed session is forgotten");
+    assert!(r.assign(1, Half::Left).is_err());
 }
 
 #[test]
-fn start_requires_both_connected_and_invalid_settings_do_not_mutate() {
+fn start_requires_both_slots_and_invalid_settings_do_not_mutate() {
     let now = Instant::now();
     let mut r = Round::new();
     r.join(1).unwrap();
     r.join(2).unwrap();
     r.assign(1, Half::Left).unwrap();
-    r.assign(2, Half::Right).unwrap();
-    r.disconnect(2, 1).unwrap();
     assert!(r
         .start("secret".into(), Duration::from_secs(1), now)
         .is_err());
-    r.reconnect(2, now).unwrap();
+    r.assign(2, Half::Right).unwrap();
     assert!(r.start("".into(), Duration::from_secs(1), now).is_err());
     assert_eq!(r.phase(), Phase::Lobby);
     assert_eq!(r.round_id(), 0);

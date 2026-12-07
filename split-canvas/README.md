@@ -1,15 +1,42 @@
-# Phase 1 feasibility prototype
+# Split Canvas
 
-This disposable prototype checks browser drawing and WebSocket broadcast only. It deliberately has no roles, security, persistence, ordering guarantees, reconnection, clipping, bounded client buffers, game logic or admin interface. Do not expose it to an untrusted network or use it for the final demo.
+A two-player drawing game. Each player draws one half of a canvas from a secret prompt and sees only their own half; the audience sees both halves but not the prompt. When the timer runs out, everyone sees the whole canvas and the prompt.
 
-Run `cargo run --bin server`, then run `cargo run --bin client` in a second terminal to open the read-only Rust audience window. Open `http://127.0.0.1:8080/` in two browser tabs or windows. Dragging in either browser sends dots to all connected windows. The Rust audience window cannot draw. This only checks local behavior, not multiple laptops, casting or Cloudflare. A public tunnel must wait until authorization, validation and bounded resource handling have been implemented; do not tunnel this prototype as-is.
+## Run it
 
-The server serves the browser page and relays messages; it does not itself open browser windows. The `client` binary is a separate native audience process, not the server.
+From this folder:
 
-The library in `src/protocol.rs` defines versioned JSON messages and validation for the future authoritative server. It is not connected to the prototype relay: the relay does not enforce roles or privacy. Run `cargo test` for protocol serialization and validation checks, and `cargo fmt --check` to check formatting. Stroke command IDs are included for future server-side deduplication; the prototype does not deduplicate them.
+```sh
+cargo run --bin server -- --seconds 30   # game server + presenter console
+cargo run --bin client                   # read-only audience window (second terminal)
+```
 
-`src/round.rs` contains the tested serialized round state machine, but the prototype server does not run it yet. Its caller must authenticate sessions and admin actions, supply monotonic time, schedule the deadline, and deliver its ordered output over bounded connection queues. It is not a security boundary by itself.
+Open `http://127.0.0.1:8080/` in two browser tabs and join. In the server terminal type `status`, `assign 1 left`, `assign 2 right`, then `start`; `help` lists the commands. Server options: `--port N` (still localhost only), `--seconds N` (default 90) and `--prompts FILE` (one prompt per line, used in order). The audience window takes an optional WebSocket URL, such as `ws://127.0.0.1:8090/ws`.
 
-The safe reference rasterizer is available as a separate local browser demonstration. Install the Rust WebAssembly target once with `rustup target add wasm32-unknown-unknown`, then run `cargo build --lib --release --target wasm32-unknown-unknown`. Start the server from this directory with `cargo run --bin server` and open `http://127.0.0.1:8080/raster`. This page draws locally using the Rust WebAssembly framebuffer; it is not connected to the WebSocket prototype or other clients. Rebuild the WebAssembly module after rasterizer changes.
+The server listens only on 127.0.0.1. Do not expose it through a tunnel until the Phase 10 test; the admin page (Phase 8) does not exist yet.
 
-For a controlled private LAN test, the prototype server must be changed to bind a LAN address, and the clients supplied `ws://HOST_IP:8080/ws`. Do this only on a trusted network. Secure `wss://` support and Cloudflare will need a separate protected test.
+## Code
+
+- `src/protocol.rs`: versioned JSON messages and validation.
+- `src/rasterizer.rs`: the safe reference framebuffer and segment rasterizer; `src/wasm.rs` exports it to WebAssembly.
+- `src/round.rs`: the serialized round state machine.
+- `src/split_framebuffer.rs`: the crate's only `unsafe` code, one framebuffer whose two halves are written by two threads at once. The safety argument is in `SAFETY.md`.
+- `src/renderer.rs`: one worker thread per half drawing accepted strokes into the split framebuffer, with snapshots that wait for both workers.
+- `src/game.rs`: the authoritative event loop that owns the round, the deadline timer, the parallel renderer and session tokens, with one bounded, ordered queue per connection.
+- `src/net.rs`: the public game listener: the player page and the `/ws` WebSocket, with message size and rate limits.
+- `src/bin/server.rs`: the server and its presenter console. `src/bin/client.rs`: the audience window.
+- `index.html`: the minimal player page. Its token lives in `sessionStorage` (per tab, never in a URL).
+
+## Check it
+
+```sh
+cargo test                   # all tests; tests/net.rs uses real sockets
+cargo clippy --all-targets
+cargo fmt --check
+cargo +nightly miri test --test split_framebuffer   # needs: rustup +nightly component add miri
+cargo run --release --example bench_render         # safe vs parallel renderer timing
+```
+
+## Rasterizer demonstration
+
+Install the WebAssembly target once with `rustup target add wasm32-unknown-unknown`, then run `cargo build --lib --release --target wasm32-unknown-unknown`, start the server and open `http://127.0.0.1:8080/raster`. That page draws locally with the Rust framebuffer compiled to WebAssembly; it is not connected to the game. Rebuild the module after rasterizer changes.

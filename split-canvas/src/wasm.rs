@@ -1,4 +1,8 @@
 //! Minimal single-threaded browser ABI. The pixel pointer remains valid until reset.
+// `#[no_mangle]` counts as unsafe code because exported symbol names could
+// clash at link time. These three names are unique to this module, and it has
+// no `unsafe` blocks.
+#![allow(unsafe_code)]
 use crate::{
     protocol::{Color, Half, Point, Stroke},
     rasterizer::Framebuffer,

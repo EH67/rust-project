@@ -127,15 +127,28 @@ pub fn parse_client(bytes: &[u8]) -> Result<ClientMessage, &'static str> {
         return Err("unsupported version");
     }
     match &envelope.message {
-        ClientMessage::Join { name } if name.trim().is_empty() || name.chars().count() > 256 => {
-            return Err("invalid name")
-        }
+        ClientMessage::Join { name } => validate_name(name)?,
         ClientMessage::Resume { token } if token.is_empty() || token.len() > 256 => {
             return Err("invalid token")
         }
         _ => {}
     }
     Ok(envelope.message)
+}
+
+pub const MAX_NAME_CHARS: usize = 256;
+
+/// Display names are labels, not credentials: non-blank, bounded and free of
+/// control characters, so they are safe to print in a terminal or a page.
+pub fn validate_name(name: &str) -> Result<(), &'static str> {
+    if name.trim().is_empty()
+        || name.chars().count() > MAX_NAME_CHARS
+        || name.chars().any(char::is_control)
+    {
+        Err("invalid name")
+    } else {
+        Ok(())
+    }
 }
 
 /// Validate against authoritative assignment and deadline at the actor's decision point.

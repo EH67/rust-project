@@ -2,7 +2,7 @@
 //! [`HalfWriter`]. Strokes for a half are drawn in the order they are
 //! submitted. A snapshot borrows both writers back from the workers, after each
 //! has finished every job queued before the request, so it contains exactly
-//! the strokes submitted before it (see the snapshot protocol in `SAFETY.md`).
+//! the strokes submitted before it.
 //!
 //! Everything here is safe code on top of `split_framebuffer`.
 use crate::{

@@ -6,7 +6,7 @@
   <title>Split Canvas</title>
   <style>
     body { font-family: sans-serif; margin: 1rem; }
-    canvas { display: block; width: 100%; max-width: 1024px; height: auto; border: 1px solid #555; touch-action: none; }
+    canvas { display: block; border: 1px solid #555; touch-action: none; }
     .error { color: #b00020; min-height: 1.2em; }
     [hidden] { display: none !important; }
   </style>
@@ -32,33 +32,66 @@
   const COLORS = { black: '#000', red: '#f00', blue: '#00f', green: '#008000', white: '#fff' };
   const $ = id => document.getElementById(id);
   const canvas = $('canvas'), ctx = canvas.getContext('2d');
+  // Every accepted stroke is drawn into this full-size offscreen picture; the
+  // visible canvas shows the part this player may see.
+  const world = document.createElement('canvas');
+  world.width = WIDTH; world.height = HEIGHT;
+  const wctx = world.getContext('2d');
 
   let socket = null, retryDelay = 500, stopped = false;
   let roundId = 0, phase = 'lobby', half = null, nextCommand = 1;
 
-  function clear() { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, WIDTH, HEIGHT); }
+  function clear() { wctx.fillStyle = '#fff'; wctx.fillRect(0, 0, WIDTH, HEIGHT); scheduleRender(); }
+
+  // An assigned player sees only their own half, as their whole canvas, until
+  // the round ends; then, and for anyone unassigned, the combined picture.
+  const offset = () => (half === 'left' ? 0 : SPLIT);
+  const showsHalf = () => Boolean(half) && phase !== 'ended';
+
+  let renderPending = false;
+  function scheduleRender() {
+    if (renderPending) return;
+    renderPending = true;
+    requestAnimationFrame(() => { renderPending = false; render(); });
+  }
+  function render() {
+    const [x, width] = showsHalf() ? [offset(), SPLIT] : [0, WIDTH];
+    if (canvas.width !== width) { canvas.width = width; fit(); }
+    ctx.drawImage(world, x, 0, width, HEIGHT, 0, 0, width, HEIGHT);
+  }
+  // Scale the canvas to the window, keeping its aspect ratio.
+  function fit() {
+    const scale = Math.min(document.body.clientWidth / canvas.width, window.innerHeight * 0.75 / canvas.height);
+    canvas.style.width = `${Math.floor(canvas.width * scale)}px`;
+    canvas.style.height = `${Math.floor(canvas.height * scale)}px`;
+  }
+  window.addEventListener('resize', fit);
 
   // Canvas 2D approximation of the reference rasterizer (Phase 9 replaces it
   // with the WebAssembly one). Integer coordinates are pixel centers.
   function drawStroke(author, stroke) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(author === 'left' ? 0 : SPLIT, 0, SPLIT, HEIGHT);
-    ctx.clip();
-    ctx.strokeStyle = COLORS[stroke.color] || '#000';
-    ctx.lineWidth = stroke.width;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(stroke.start.x + 0.5, stroke.start.y + 0.5);
-    ctx.lineTo(stroke.end.x + 0.5, stroke.end.y + 0.5);
-    ctx.stroke();
-    ctx.restore();
+    wctx.save();
+    wctx.beginPath();
+    wctx.rect(author === 'left' ? 0 : SPLIT, 0, SPLIT, HEIGHT);
+    wctx.clip();
+    wctx.strokeStyle = COLORS[stroke.color] || '#000';
+    wctx.lineWidth = stroke.width;
+    wctx.lineCap = 'round';
+    wctx.beginPath();
+    wctx.moveTo(stroke.start.x + 0.5, stroke.start.y + 0.5);
+    wctx.lineTo(stroke.end.x + 0.5, stroke.end.y + 0.5);
+    wctx.stroke();
+    wctx.restore();
+    scheduleRender();
   }
 
   function showRole() {
-    const where = half ? `You draw on the ${half.toUpperCase()} half.` : 'You are watching.';
+    const where = !half ? 'You are watching the combined picture.'
+      : phase === 'ended' ? 'Here is the combined picture.'
+      : `Your canvas is the ${half} half of the shared picture.`;
     const what = { lobby: 'Waiting in the lobby for the presenter.', drawing: 'Round in progress.', ended: 'Round over.' }[phase];
     $('role').textContent = `${what} ${where}`;
+    scheduleRender();
   }
 
   function onError(code) {
@@ -151,16 +184,17 @@
     connect({ type: 'join', name });
   });
 
-  // Input: segments in canvas coordinates, clamped to the assigned half and
-  // sent at most every 12 ms. Only server-accepted strokes are drawn.
+  // Input: the visible canvas is the player's half, so its coordinates are
+  // offset into the shared picture and clamped to the half. Segments are sent at
+  // most every 12 ms; only server-accepted strokes are drawn.
   let last = null, lastSent = 0;
   const canDraw = () => socket && socket.readyState === WebSocket.OPEN && phase === 'drawing' && half;
   function point(event) {
     const r = canvas.getBoundingClientRect();
-    const x = Math.floor((event.clientX - r.left) * WIDTH / r.width);
+    const x = Math.floor((event.clientX - r.left) * SPLIT / r.width);
     const y = Math.floor((event.clientY - r.top) * HEIGHT / r.height);
-    const [lo, hi] = half === 'left' ? [0, SPLIT - 1] : [SPLIT, WIDTH - 1];
-    return { x: Math.min(Math.max(x, lo), hi), y: Math.min(Math.max(y, 0), HEIGHT - 1) };
+    const clamp = (v, hi) => Math.min(Math.max(v, 0), hi);
+    return { x: offset() + clamp(x, SPLIT - 1), y: clamp(y, HEIGHT - 1) };
   }
   function sendSegment(start, end) {
     socket.send(JSON.stringify({ version: 1, message: {
@@ -193,6 +227,7 @@
   canvas.addEventListener('pointercancel', () => { last = null; });
 
   clear();
+  fit();
   resume();
   </script>
 </body>

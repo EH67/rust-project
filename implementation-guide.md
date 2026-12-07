@@ -2,7 +2,7 @@
 
 Status key: **Not Started**, In Progress, Blocked, Done. Every task starts Not Started; mark Done only after its acceptance checks pass. This is an implementation plan, not a claim that code exists.
 
-**Current state:** Phases 1–4 are complete as foundation milestones: the team reviewed the design, the Windows prototype was confirmed, and shared protocol, safe rasterizer and round-state components have been implemented and tested. These components are not yet integrated into the game server. Begin Phase 5 next. macOS, real-device and deployment checks remain in Phase 10.
+**Current state:** Phases 1–4 are complete as foundation milestones: the team reviewed the design, the prototype was confirmed on Windows and macOS, and shared protocol, safe rasterizer and round-state components have been implemented and tested. These components are not yet integrated into the game server. Begin Phase 5 next. Final-game macOS, real-device and deployment checks remain in Phase 10.
 
 Phases 1–4 cover standalone components; marking them done does not mean the demo is complete. Integration, security, cross-device verification and deployment are explicit later milestones below.
 
@@ -59,7 +59,7 @@ The proposed stack and first-pass rules are documented in `phase1-architecture.m
 
 - [x] **Done** — The team reviewed and approved the session resume and reset/lobby rules in `phase1-architecture.md`. Player removal and replacement are allowed only in the lobby.
 - [x] **Done** — The team reviewed and approved the documented lifecycle, 90-second default, prompt source, roles and disconnect behavior.
-- [x] **Done** — The user confirmed the local Windows prototype works as expected, including the audience window. The teammate's macOS check and actual-device, TLS/tunnel and casting checks are in Phase 10.
+- [x] **Done** — The user confirmed the local Windows prototype works as expected, including the audience window. The teammate also confirmed it locally on macOS 26.6.2 (Apple silicon, Rust 1.98.0): server, read-only audience window and drawing in two browser tabs. Actual-device, TLS/tunnel and casting checks are in Phase 10.
 - [x] **Done** — The team approved the 1024 × 768 canvas and proposed bounds, palette and limits. The coverage rule is documented and implemented by the Phase 3 reference rasterizer.
 
 **Acceptance met:** the team reviewed message recipients, round lifecycle and framebuffer ownership, and confirmed the local Windows prototype.
@@ -167,7 +167,8 @@ This prototype broadcasts dots and has no roles, prompt privacy, admin controls,
 ## 10. End-to-end verification and demo
 
 - [ ] **Not Started** — Run formatting, linting and full automated tests; record toolchain, OS, commands and any unavailable checks. Verify release builds on all demo machines.
-- [ ] **Not Started** — Verify the prototype and final game on the teammate's macOS laptop, including browser pointer input and the audience client where applicable; record versions and results.
+- [x] **Done** — Verified the phase 1 prototype locally on the teammate's macOS laptop: macOS 26.6.2 (arm64), Rust/Cargo 1.98.0; server, read-only audience window and browser pointer drawing in two tabs all worked. Browser name/version not yet recorded.
+- [ ] **Not Started** — Verify the final game on the teammate's macOS laptop, including browser pointer input and the audience client where applicable; record versions and results.
 - [ ] **Not Started** — Test the Cloudflare tunnel and chosen fallback with the actual three laptops, networks and classroom display. Verify executable compatibility and connection setup; then exercise connection loss, token-based rejoin, drawing by the other player during absence, seam clipping, deadline, prompt reveal and full-canvas reveal on both players' screens.
 - [ ] **Not Started** — Compare audience halves with the corresponding player views and compare live pixels against a replay from accepted logs. Record known limitations, including in-memory recovery and any chosen retry/deduplication semantics.
 - [ ] **Not Started** — Write README setup/run instructions and a timed demo script: launch server, tunnel, audience and local admin; have both players join; start the round from admin; demonstrate drawing, reconnect and reveal. Include the connectivity fallback and a concise safety explanation. Rehearse and record unresolved issues.

@@ -32,7 +32,7 @@ Proposed resource limits: 16 KiB maximum message, 256-character maximum display 
 
 ## Phase 1 prototype and hardware checks
 
-The `split-canvas` project currently serves a prototype browser drawing page, relays dots over WebSocket and has a separate read-only Rust audience window. The user confirmed the local Windows prototype works as expected. Test on macOS using the teammate's laptop. Then test a secure, access-controlled prototype through the tunnel after authentication, validation and resource limits exist. Run host plus two clients on the intended laptops, and project the Rust audience window without exposing admin. Record browser versions and results. The actual classroom network, casting and three devices cannot be verified by source inspection alone.
+The `split-canvas` project currently serves a prototype browser drawing page, relays dots over WebSocket and has a separate read-only Rust audience window. The local prototype was confirmed on Windows and on the teammate's macOS laptop (macOS 26.6.2, arm64, Rust 1.98.0). Then test a secure, access-controlled prototype through the tunnel after authentication, validation and resource limits exist. Run host plus two clients on the intended laptops, and project the Rust audience window without exposing admin. Record browser versions and results. The actual classroom network, casting and three devices cannot be verified by source inspection alone.
 
 ## References
 

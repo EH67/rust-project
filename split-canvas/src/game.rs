@@ -1,5 +1,6 @@
-//! Authoritative game event loop: the single owner of [`Round`] and the safe
-//! reference [`Framebuffer`].
+//! Authoritative game event loop: the single owner of [`Round`] and of the
+//! [`ParallelRenderer`], whose two worker threads draw accepted strokes into the
+//! halves of one shared framebuffer (the crate's `unsafe` component).
 //!
 //! **Trust boundary.** Every [`Handle`] method is trusted server code. Session IDs
 //! and connection generations are issued only by this loop and wrapped in
@@ -27,6 +28,7 @@
 use crate::{
     protocol::{validate_name, ClientMessage, Half, Phase, ServerMessage, HEIGHT, WIDTH},
     rasterizer::Framebuffer,
+    renderer::ParallelRenderer,
     round::{Delivery, Generation, Round, SessionId},
 };
 use std::{
@@ -207,7 +209,7 @@ pub fn spawn(config: Config) -> Result<Handle, &'static str> {
     let actor = Actor {
         config,
         round: Round::new(),
-        framebuffer: blank(),
+        renderer: ParallelRenderer::new(WIDTH, HEIGHT)?,
         sessions: BTreeMap::new(),
         tokens: HashMap::new(),
         connections: BTreeMap::new(),
@@ -290,8 +292,9 @@ impl Handle {
         self.request(|reply| Command::Status { reply }).await
     }
 
-    /// Copy of the server's combined canvas. It holds both halves, so only
-    /// trusted local code may use it while a round is being drawn.
+    /// Copy of the server's combined canvas after every stroke accepted so far.
+    /// It holds both halves, so only trusted local code may use it while a
+    /// round is being drawn.
     pub async fn framebuffer(&self) -> Result<Framebuffer, &'static str> {
         self.request(|reply| Command::Framebuffer { reply }).await
     }
@@ -310,15 +313,11 @@ struct SessionInfo {
 struct Actor {
     config: Config,
     round: Round,
-    framebuffer: Framebuffer,
+    renderer: ParallelRenderer,
     sessions: BTreeMap<SessionId, SessionInfo>,
     tokens: HashMap<String, SessionId>,
     connections: BTreeMap<SessionId, Outbound>,
     next_session: SessionId,
-}
-
-fn blank() -> Framebuffer {
-    Framebuffer::new(WIDTH, HEIGHT).expect("canvas constants are valid")
 }
 
 fn now() -> std::time::Instant {
@@ -343,6 +342,10 @@ impl Actor {
                     self.dispatch(out);
                 }
                 command = commands.recv() => match command {
+                    // The snapshot waits for both render workers to catch up.
+                    Some(Command::Framebuffer { reply }) => {
+                        let _ = reply.send(self.renderer.snapshot().await);
+                    }
                     Some(command) => self.handle(command),
                     None => break,
                 },
@@ -381,16 +384,14 @@ impl Actor {
             }
             Command::Reset { reply } => {
                 let out = self.round.reset();
-                self.framebuffer = blank();
+                self.clear_canvas();
                 self.dispatch(out);
                 let _ = reply.send(Ok(()));
             }
             Command::Status { reply } => {
                 let _ = reply.send(Ok(self.status()));
             }
-            Command::Framebuffer { reply } => {
-                let _ = reply.send(Ok(self.framebuffer.clone()));
-            }
+            Command::Framebuffer { .. } => unreachable!("answered in run"),
         }
     }
 
@@ -525,9 +526,10 @@ impl Actor {
             now(),
         );
         if let (Ok(()), Some(half)) = (result, half) {
-            // The round validated the stroke against this half, so it applies.
-            let applied = self.framebuffer.apply(half, &stroke);
-            debug_assert!(applied.is_ok(), "accepted stroke rejected by rasterizer");
+            // Accepted strokes reach each half's worker in sequence order. A
+            // failure means a worker panicked; later snapshots report it.
+            let queued = self.renderer.submit(half, stroke);
+            debug_assert!(queued.is_ok(), "renderer worker stopped");
         }
         self.dispatch(out);
         result
@@ -559,9 +561,14 @@ impl Actor {
         let out = self
             .round
             .start(prompt, self.config.round_duration, now())?;
-        self.framebuffer = blank();
+        self.clear_canvas();
         self.dispatch(out);
         Ok(())
+    }
+
+    fn clear_canvas(&self) {
+        let cleared = self.renderer.clear();
+        debug_assert!(cleared.is_ok(), "renderer worker stopped");
     }
 
     fn status(&self) -> Status {

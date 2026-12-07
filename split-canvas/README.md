@@ -20,7 +20,9 @@ The server listens only on 127.0.0.1. Do not expose it through a tunnel until th
 - `src/protocol.rs`: versioned JSON messages and validation.
 - `src/rasterizer.rs`: the safe reference framebuffer and segment rasterizer; `src/wasm.rs` exports it to WebAssembly.
 - `src/round.rs`: the serialized round state machine.
-- `src/game.rs`: the authoritative event loop that owns the round, the deadline timer, the framebuffer and session tokens, with one bounded, ordered queue per connection.
+- `src/split_framebuffer.rs`: the crate's only `unsafe` code, one framebuffer whose two halves are written by two threads at once. The safety argument is in `SAFETY.md`.
+- `src/renderer.rs`: one worker thread per half drawing accepted strokes into the split framebuffer, with snapshots that wait for both workers.
+- `src/game.rs`: the authoritative event loop that owns the round, the deadline timer, the parallel renderer and session tokens, with one bounded, ordered queue per connection.
 - `src/net.rs`: the public game listener: the player page and the `/ws` WebSocket, with message size and rate limits.
 - `src/bin/server.rs`: the server and its presenter console. `src/bin/client.rs`: the audience window.
 - `index.html`: the minimal player page. Its token lives in `sessionStorage` (per tab, never in a URL).
@@ -31,6 +33,8 @@ The server listens only on 127.0.0.1. Do not expose it through a tunnel until th
 cargo test                   # all tests; tests/net.rs uses real sockets
 cargo clippy --all-targets
 cargo fmt --check
+cargo +nightly miri test --test split_framebuffer   # needs: rustup +nightly component add miri
+cargo run --release --example bench_render         # safe vs parallel renderer timing
 ```
 
 ## Rasterizer demonstration

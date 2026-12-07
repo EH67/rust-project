@@ -46,56 +46,101 @@ impl Framebuffer {
     /// Apply one accepted segment, clipping its entire footprint to its owner's half.
     /// Invalid input is rejected without changing any pixels.
     pub fn apply(&mut self, half: Half, stroke: &Stroke) -> Result<(), &'static str> {
-        if !(1..=32).contains(&stroke.width) {
-            return Err("invalid brush width");
-        }
-        let split = self.width / 2;
-        let (min_half, max_half) = match half {
-            Half::Left => (0, split - 1),
-            Half::Right => (split, self.width - 1),
-        };
-        for p in [stroke.start, stroke.end] {
-            if p.x < min_half || p.x > max_half || p.y >= self.height {
-                return Err("endpoint outside assigned half");
-            }
-        }
-        let radius = u32::from(stroke.width).div_ceil(2);
-        let min_x = stroke
-            .start
-            .x
-            .min(stroke.end.x)
-            .saturating_sub(radius)
-            .max(min_half);
-        let max_x = stroke
-            .start
-            .x
-            .max(stroke.end.x)
-            .saturating_add(radius)
-            .min(max_half);
-        let min_y = stroke.start.y.min(stroke.end.y).saturating_sub(radius);
-        let max_y = stroke
-            .start
-            .y
-            .max(stroke.end.y)
-            .saturating_add(radius)
-            .min(self.height - 1);
-        let color = match stroke.color {
-            Color::Black => [0, 0, 0, 255],
-            Color::Red => [255, 0, 0, 255],
-            Color::Blue => [0, 0, 255, 255],
-            Color::Green => [0, 128, 0, 255],
-            Color::White => [255, 255, 255, 255],
-        };
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                if covered(x, y, stroke) {
-                    let i = ((y as usize * self.width as usize) + x as usize) * 4;
-                    self.pixels[i..i + 4].copy_from_slice(&color);
-                }
-            }
-        }
-        Ok(())
+        let color = rgba(stroke.color);
+        let width = self.width as usize;
+        let pixels = &mut self.pixels;
+        for_each_covered(self.width, self.height, half, stroke, |x, y| {
+            let i = ((y as usize * width) + x as usize) * 4;
+            pixels[i..i + 4].copy_from_slice(&color);
+        })
     }
+
+    /// Wrap row-major RGBA pixels, such as a snapshot of the parallel renderer.
+    pub fn from_rgba(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, &'static str> {
+        let expected = Self::new(width, height)?.pixels.len();
+        if pixels.len() != expected {
+            return Err("pixel length does not match dimensions");
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+}
+
+/// RGBA bytes for a palette color.
+pub fn rgba(color: Color) -> [u8; 4] {
+    match color {
+        Color::Black => [0, 0, 0, 255],
+        Color::Red => [255, 0, 0, 255],
+        Color::Blue => [0, 0, 255, 255],
+        Color::Green => [0, 128, 0, 255],
+        Color::White => [255, 255, 255, 255],
+    }
+}
+
+/// First and last column (inclusive) of `half` in a canvas `width` pixels wide.
+/// Left owns `0..width/2`, right owns `width/2..width`; needs `width >= 2`.
+pub fn half_columns(width: u32, half: Half) -> (u32, u32) {
+    let split = width / 2;
+    match half {
+        Half::Left => (0, split - 1),
+        Half::Right => (split, width - 1),
+    }
+}
+
+/// Call `paint(x, y)` once for every pixel the stroke covers, with its whole
+/// footprint clipped to `half` of a `width` x `height` canvas. The stroke is
+/// checked first; if it is invalid, `paint` is never called. Pixels are visited
+/// row by row, so every caller paints the same set in the same order.
+pub fn for_each_covered(
+    width: u32,
+    height: u32,
+    half: Half,
+    stroke: &Stroke,
+    mut paint: impl FnMut(u32, u32),
+) -> Result<(), &'static str> {
+    if !(2..=MAX_DIMENSION).contains(&width) || !(1..=MAX_DIMENSION).contains(&height) {
+        return Err("invalid dimensions");
+    }
+    if !(1..=32).contains(&stroke.width) {
+        return Err("invalid brush width");
+    }
+    let (min_half, max_half) = half_columns(width, half);
+    for p in [stroke.start, stroke.end] {
+        if p.x < min_half || p.x > max_half || p.y >= height {
+            return Err("endpoint outside assigned half");
+        }
+    }
+    let radius = u32::from(stroke.width).div_ceil(2);
+    let min_x = stroke
+        .start
+        .x
+        .min(stroke.end.x)
+        .saturating_sub(radius)
+        .max(min_half);
+    let max_x = stroke
+        .start
+        .x
+        .max(stroke.end.x)
+        .saturating_add(radius)
+        .min(max_half);
+    let min_y = stroke.start.y.min(stroke.end.y).saturating_sub(radius);
+    let max_y = stroke
+        .start
+        .y
+        .max(stroke.end.y)
+        .saturating_add(radius)
+        .min(height - 1);
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            if covered(x, y, stroke) {
+                paint(x, y);
+            }
+        }
+    }
+    Ok(())
 }
 
 // Compare four times the squared distance with width squared. For projections

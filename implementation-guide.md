@@ -2,7 +2,7 @@
 
 Status key: **Not Started**, In Progress, Blocked, Done. Every task starts Not Started; mark Done only after its acceptance checks pass. This is an implementation plan, not a claim that code exists.
 
-**Current state:** Phases 1–4 are complete as foundation milestones: the team reviewed the design, the prototype was confirmed on Windows and macOS, and shared protocol, safe rasterizer and round-state components have been implemented and tested. These components are not yet integrated into the game server. Begin Phase 5 next. Final-game macOS, real-device and deployment checks remain in Phase 10.
+**Current state:** Phases 1–4 are complete as foundation milestones: the team reviewed the design, the prototype was confirmed on Windows and macOS, and shared protocol, safe rasterizer and round-state components have been implemented and tested. Phase 5 is complete: an authoritative event loop (`src/game.rs`) now runs the round, timer and safe framebuffer and is tested with internal connections, but no real client is connected to it yet; the running server binary is still the dot prototype. Begin Phase 6 next. Final-game macOS, real-device and deployment checks remain in Phase 10.
 
 Phases 1–4 cover standalone components; marking them done does not mean the demo is complete. Integration, security, cross-device verification and deployment are explicit later milestones below.
 
@@ -120,12 +120,14 @@ This prototype broadcasts dots and has no roles, prompt privacy, admin controls,
 
 ## 5. Integrate the authoritative server
 
-- [ ] **Not Started** — Put the existing `Round` state behind a single server-owned event loop. Route parsed, validated protocol commands and presenter actions through it; use the server's monotonic clock and schedule the deadline even when no strokes arrive.
-- [ ] **Not Started** — Connect the safe reference framebuffer to accepted strokes in sequence order. Keep this baseline available for comparison with the later unsafe implementation. Handle reset and replay without exposing private data.
-- [ ] **Not Started** — Define the event loop's trusted session and connection-generation boundary and ordered delivery interface. Reject stale connections and duplicate commands; authenticate and connect real clients in Phase 6.
-- [ ] **Not Started** — Test the event loop and timer with controlled clocks and internal test connections, including deadline boundaries, start/reset races, private deliveries and prompt reveal. The old dot relay remains only a prototype until the new server is connected.
+- [x] **Done** — `src/game.rs` puts `Round` behind one Tokio task that owns it. Client messages and presenter actions (assign, remove, start, reset) arrive as commands through a `Handle`. The loop reads Tokio's monotonic clock and sleeps until the round deadline, so a round ends even with no traffic; an elapsed deadline is handled before any queued command. Prompts come from a presenter-provided list, used in order.
+- [x] **Done** — The loop owns the safe reference `Framebuffer`, applies each accepted stroke in sequence order, and clears it on start and reset. `Handle::framebuffer` returns a copy for trusted local code only, since it holds both halves. Reset aborts without revealing the prompt or strokes.
+- [x] **Done** — Session IDs and connection generations are issued only by the loop, inside a `ConnectionId` callers cannot construct. Each connection has one bounded outbound queue that receives its messages in order, replays included. Messages from a replaced connection are ignored; duplicate command IDs, late strokes and `join`/`resume` on an open connection get an `Error`. A full or closed queue disconnects that connection instead of skipping messages; a player's slot stays reserved.
+- [x] **Done** — `tests/game.rs` runs 9 tests on a paused clock with internal connections: a full private-then-revealed round, the deadline firing with no traffic, a stroke queued before but processed at the deadline, reset races and timer cancellation, start requirements, stale connections and duplicates, removal, slow-client disconnection and config/name validation. Server pixels match a client-side replay of the accepted strokes. Disabling the timer makes the no-traffic test fail.
 
-**Acceptance:** the integrated server processes a complete round through one authoritative event loop, enforces the deadline, maintains the safe framebuffer and produces ordered, role-filtered outputs in tests. Real client authentication and reconnect are Phase 6.
+**Acceptance met:** a complete round runs through one authoritative event loop in tests, with the deadline enforced, the safe framebuffer maintained and ordered, role-filtered output. The server binary is still the dot prototype until Phase 6 connects real clients.
+
+Notes for Phase 6: call `Handle::resume` only after checking a session token. `MAX_SESSIONS` (32) counts disconnected lobby sessions too, so a public URL needs a way to evict abandoned unassigned sessions. Each outbound queue holds a full replay (`max_strokes` plus framing), so the stroke cap and the per-session rate limit must stay in step.
 
 ## 6. Add networking and reconnect
 

@@ -59,6 +59,18 @@ impl Round {
     pub fn round_id(&self) -> u64 {
         self.round_id
     }
+    /// Deadline of the round in progress, for the owner's timer.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+    /// The half currently assigned to a session, if any.
+    pub fn assigned_half(&self, id: SessionId) -> Option<Half> {
+        self.half(id)
+    }
+    /// Number of accepted strokes in the current round.
+    pub fn stroke_count(&self) -> usize {
+        self.strokes.len()
+    }
     fn slot(half: Half) -> usize {
         match half {
             Half::Left => 0,

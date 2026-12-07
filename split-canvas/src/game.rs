@@ -1,0 +1,514 @@
+//! Authoritative game event loop: the single owner of [`Round`] and the safe
+//! reference [`Framebuffer`].
+//!
+//! **Trust boundary.** Every [`Handle`] method is trusted server code. Session IDs
+//! and connection generations are issued only by this loop and wrapped in
+//! [`ConnectionId`], whose fields callers cannot set. Client JSON never selects a
+//! session, generation, half or sequence number. Phase 6 must authenticate a
+//! session token before calling [`Handle::resume`], and Phase 8 must authenticate
+//! the presenter before calling the admin methods.
+//!
+//! **Ordering.** Each connection has one bounded outbound queue. The loop pushes
+//! every message for that connection in the order the round produced it, replays
+//! included. A connection whose queue is full or closed is disconnected instead of
+//! skipping a message; its player slot stays reserved and it can resume with a
+//! fresh replay.
+//!
+//! **Time.** The loop reads Tokio's monotonic clock, so tests can pause and advance
+//! it. It sleeps until the round deadline, so a round ends even when nobody sends
+//! anything, and it handles an elapsed deadline before any queued command.
+use crate::{
+    protocol::{validate_name, ClientMessage, Half, Phase, ServerMessage, HEIGHT, WIDTH},
+    rasterizer::Framebuffer,
+    round::{Delivery, Generation, Round, SessionId},
+};
+use std::{collections::BTreeMap, time::Duration};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::{sleep_until, Instant},
+};
+
+pub const DEFAULT_ROUND_DURATION: Duration = Duration::from_secs(90);
+/// About 120 segments per second from each player for a 90-second round.
+pub const DEFAULT_MAX_STROKES: usize = 20_000;
+/// Total sessions ever admitted and not removed, connected or not.
+pub const MAX_SESSIONS: usize = 32;
+/// Messages that frame a replay: RoundState, Prompt, ReplayStart,
+/// ReplayComplete and RoundEnded, with headroom.
+const REPLAY_FRAMING: usize = 8;
+const MAX_OUTBOUND_CAPACITY: usize = 1 << 20;
+const COMMAND_CAPACITY: usize = 1024;
+const STOPPED: &str = "server stopped";
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Presenter-provided prompts, used in order, one per round.
+    pub prompts: Vec<String>,
+    pub round_duration: Duration,
+    /// Accepted strokes per round; later submissions are rejected.
+    pub max_strokes: usize,
+    /// Per-connection queue size. It must hold a complete replay.
+    pub outbound_capacity: usize,
+}
+
+impl Config {
+    pub fn new(prompts: Vec<String>) -> Self {
+        Self {
+            prompts,
+            round_duration: DEFAULT_ROUND_DURATION,
+            max_strokes: DEFAULT_MAX_STROKES,
+            outbound_capacity: DEFAULT_MAX_STROKES + 64,
+        }
+    }
+
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.prompts.is_empty() || self.prompts.iter().any(|p| p.trim().is_empty()) {
+            return Err("invalid prompts");
+        }
+        if self.round_duration.is_zero() {
+            return Err("invalid round duration");
+        }
+        let replay = self.max_strokes.checked_add(REPLAY_FRAMING);
+        if self.max_strokes == 0
+            || self.outbound_capacity > MAX_OUTBOUND_CAPACITY
+            || replay.is_none_or(|needed| self.outbound_capacity < needed)
+        {
+            return Err("outbound queue must hold a full replay");
+        }
+        Ok(())
+    }
+}
+
+/// One live connection of one session. Only the event loop creates these, and a
+/// resume makes every earlier `ConnectionId` of the session stale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionId {
+    session: SessionId,
+    generation: Generation,
+}
+
+impl ConnectionId {
+    pub fn session(self) -> SessionId {
+        self.session
+    }
+}
+
+/// Returned by join and resume. The network layer forwards `outbound` to the
+/// socket in order and reports the end of the socket with [`Handle::disconnect`].
+/// The queue closes when the loop replaces, removes or drops the connection.
+#[derive(Debug)]
+pub struct Connection {
+    pub id: ConnectionId,
+    pub outbound: mpsc::Receiver<ServerMessage>,
+}
+
+/// Presenter-facing view of the lobby. It contains no prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub phase: Phase,
+    pub round_id: u64,
+    pub sessions: Vec<SessionStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionStatus {
+    pub session: SessionId,
+    pub name: String,
+    pub connected: bool,
+    pub half: Option<Half>,
+}
+
+type Reply<T> = oneshot::Sender<Result<T, &'static str>>;
+
+enum Command {
+    Join {
+        name: String,
+        reply: Reply<Connection>,
+    },
+    Resume {
+        session: SessionId,
+        reply: Reply<Connection>,
+    },
+    Message {
+        from: ConnectionId,
+        message: ClientMessage,
+    },
+    Disconnect {
+        from: ConnectionId,
+    },
+    Assign {
+        session: SessionId,
+        half: Half,
+        reply: Reply<()>,
+    },
+    Remove {
+        half: Half,
+        reply: Reply<SessionId>,
+    },
+    Start {
+        reply: Reply<()>,
+    },
+    Reset {
+        reply: Reply<()>,
+    },
+    Status {
+        reply: Reply<Status>,
+    },
+    Framebuffer {
+        reply: Reply<Framebuffer>,
+    },
+}
+
+/// Cloneable sender to the event loop. The loop stops when every handle is dropped.
+#[derive(Clone)]
+pub struct Handle {
+    commands: mpsc::Sender<Command>,
+}
+
+/// Start the event loop on the current Tokio runtime. Panics outside a runtime.
+pub fn spawn(config: Config) -> Result<Handle, &'static str> {
+    config.validate()?;
+    let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
+    let actor = Actor {
+        config,
+        round: Round::new(),
+        framebuffer: blank(),
+        names: BTreeMap::new(),
+        connections: BTreeMap::new(),
+        next_session: 1,
+    };
+    tokio::spawn(actor.run(receiver));
+    Ok(Handle { commands })
+}
+
+impl Handle {
+    async fn request<T>(
+        &self,
+        command: impl FnOnce(Reply<T>) -> Command,
+    ) -> Result<T, &'static str> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(command(reply))
+            .await
+            .map_err(|_| STOPPED)?;
+        response.await.map_err(|_| STOPPED)?
+    }
+
+    async fn notify(&self, command: Command) -> Result<(), &'static str> {
+        self.commands.send(command).await.map_err(|_| STOPPED)
+    }
+
+    /// Admit a new lobby session. Its queue starts with the current round state,
+    /// including the audience replay if a round is under way.
+    pub async fn join(&self, name: String) -> Result<Connection, &'static str> {
+        self.request(|reply| Command::Join { name, reply }).await
+    }
+
+    /// Replace a session's connection and replay its authorized view. The caller
+    /// must already have authenticated the session; the old queue closes.
+    pub async fn resume(&self, session: SessionId) -> Result<Connection, &'static str> {
+        self.request(|reply| Command::Resume { session, reply })
+            .await
+    }
+
+    /// Submit a parsed client message. A rejection is sent to the connection as
+    /// `ServerMessage::Error`; messages from stale connections are ignored.
+    pub async fn send(
+        &self,
+        from: ConnectionId,
+        message: ClientMessage,
+    ) -> Result<(), &'static str> {
+        self.notify(Command::Message { from, message }).await
+    }
+
+    pub async fn disconnect(&self, from: ConnectionId) -> Result<(), &'static str> {
+        self.notify(Command::Disconnect { from }).await
+    }
+
+    pub async fn assign(&self, session: SessionId, half: Half) -> Result<(), &'static str> {
+        self.request(|reply| Command::Assign {
+            session,
+            half,
+            reply,
+        })
+        .await
+    }
+
+    /// Remove an assigned player in the lobby and close their connection. The
+    /// session is forgotten, so it cannot be resumed.
+    pub async fn remove(&self, half: Half) -> Result<SessionId, &'static str> {
+        self.request(|reply| Command::Remove { half, reply }).await
+    }
+
+    pub async fn start(&self) -> Result<(), &'static str> {
+        self.request(|reply| Command::Start { reply }).await
+    }
+
+    /// Abort any round without revealing it, clear both slots and return to the lobby.
+    pub async fn reset(&self) -> Result<(), &'static str> {
+        self.request(|reply| Command::Reset { reply }).await
+    }
+
+    /// Also a barrier: it is answered after every earlier command from this task.
+    pub async fn status(&self) -> Result<Status, &'static str> {
+        self.request(|reply| Command::Status { reply }).await
+    }
+
+    /// Copy of the server's combined canvas. It holds both halves, so only
+    /// trusted local code may use it while a round is being drawn.
+    pub async fn framebuffer(&self) -> Result<Framebuffer, &'static str> {
+        self.request(|reply| Command::Framebuffer { reply }).await
+    }
+}
+
+struct Outbound {
+    generation: Generation,
+    queue: mpsc::Sender<ServerMessage>,
+}
+
+struct Actor {
+    config: Config,
+    round: Round,
+    framebuffer: Framebuffer,
+    names: BTreeMap<SessionId, String>,
+    connections: BTreeMap<SessionId, Outbound>,
+    next_session: SessionId,
+}
+
+fn blank() -> Framebuffer {
+    Framebuffer::new(WIDTH, HEIGHT).expect("canvas constants are valid")
+}
+
+fn now() -> std::time::Instant {
+    Instant::now().into_std()
+}
+
+async fn until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+impl Actor {
+    async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
+        loop {
+            let deadline = self.round.deadline().map(Instant::from_std);
+            tokio::select! {
+                biased;
+                () = until(deadline) => {
+                    let out = self.round.advance(now());
+                    self.dispatch(out);
+                }
+                command = commands.recv() => match command {
+                    Some(command) => self.handle(command),
+                    None => break,
+                },
+            }
+        }
+    }
+
+    fn handle(&mut self, command: Command) {
+        // A requester that stopped waiting is not an error for the loop.
+        match command {
+            Command::Join { name, reply } => {
+                let _ = reply.send(self.join(name));
+            }
+            Command::Resume { session, reply } => {
+                let _ = reply.send(self.resume(session));
+            }
+            Command::Message { from, message } => self.message(from, message),
+            Command::Disconnect { from } => {
+                if self.is_current(from) {
+                    self.connections.remove(&from.session);
+                    let _ = self.round.disconnect(from.session, from.generation);
+                }
+            }
+            Command::Assign {
+                session,
+                half,
+                reply,
+            } => {
+                let _ = reply.send(self.assign(session, half));
+            }
+            Command::Remove { half, reply } => {
+                let _ = reply.send(self.remove(half));
+            }
+            Command::Start { reply } => {
+                let _ = reply.send(self.start());
+            }
+            Command::Reset { reply } => {
+                let out = self.round.reset();
+                self.framebuffer = blank();
+                self.dispatch(out);
+                let _ = reply.send(Ok(()));
+            }
+            Command::Status { reply } => {
+                let _ = reply.send(Ok(self.status()));
+            }
+            Command::Framebuffer { reply } => {
+                let _ = reply.send(Ok(self.framebuffer.clone()));
+            }
+        }
+    }
+
+    fn join(&mut self, name: String) -> Result<Connection, &'static str> {
+        validate_name(&name)?;
+        if self.names.len() >= MAX_SESSIONS {
+            return Err("server full");
+        }
+        let session = self.next_session;
+        self.next_session = session.checked_add(1).ok_or("session id overflow")?;
+        let generation = self.round.join(session)?;
+        self.names.insert(session, name.trim().to_owned());
+        let connection = self.attach(session, generation);
+        let snapshot = self.round.snapshot(session);
+        self.dispatch(snapshot);
+        Ok(connection)
+    }
+
+    fn resume(&mut self, session: SessionId) -> Result<Connection, &'static str> {
+        if !self.names.contains_key(&session) {
+            return Err("unknown session");
+        }
+        let (generation, out) = self.round.reconnect(session, now())?;
+        // Replacing the entry drops the old queue, which closes the old connection.
+        // Deliveries addressed to the old generation are then discarded.
+        let connection = self.attach(session, generation);
+        self.dispatch(out);
+        Ok(connection)
+    }
+
+    fn attach(&mut self, session: SessionId, generation: Generation) -> Connection {
+        let (queue, outbound) = mpsc::channel(self.config.outbound_capacity);
+        self.connections
+            .insert(session, Outbound { generation, queue });
+        Connection {
+            id: ConnectionId {
+                session,
+                generation,
+            },
+            outbound,
+        }
+    }
+
+    fn is_current(&self, id: ConnectionId) -> bool {
+        self.connections
+            .get(&id.session)
+            .is_some_and(|c| c.generation == id.generation)
+    }
+
+    fn message(&mut self, from: ConnectionId, message: ClientMessage) {
+        if !self.is_current(from) {
+            return;
+        }
+        let result = match message {
+            ClientMessage::SubmitStroke {
+                round_id,
+                command_id,
+                stroke,
+            } => self.submit(from, round_id, command_id, stroke),
+            ClientMessage::Join { .. } | ClientMessage::Resume { .. } => Err("already joined"),
+        };
+        if let Err(code) = result {
+            self.dispatch(vec![Delivery {
+                session: from.session,
+                generation: from.generation,
+                message: ServerMessage::Error { code: code.into() },
+            }]);
+        }
+    }
+
+    fn submit(
+        &mut self,
+        from: ConnectionId,
+        round_id: u64,
+        command_id: u64,
+        stroke: crate::protocol::Stroke,
+    ) -> Result<(), &'static str> {
+        if self.round.stroke_count() >= self.config.max_strokes {
+            return Err("stroke limit reached");
+        }
+        let half = self.round.assigned_half(from.session);
+        let (result, out) = self.round.submit(
+            from.session,
+            from.generation,
+            round_id,
+            command_id,
+            stroke.clone(),
+            now(),
+        );
+        if let (Ok(()), Some(half)) = (result, half) {
+            // The round validated the stroke against this half, so it applies.
+            let applied = self.framebuffer.apply(half, &stroke);
+            debug_assert!(applied.is_ok(), "accepted stroke rejected by rasterizer");
+        }
+        self.dispatch(out);
+        result
+    }
+
+    fn assign(&mut self, session: SessionId, half: Half) -> Result<(), &'static str> {
+        self.round.assign(session, half)?;
+        // Tell the player which half they hold; the prompt waits for the start.
+        let snapshot = self.round.snapshot(session);
+        self.dispatch(snapshot);
+        Ok(())
+    }
+
+    fn remove(&mut self, half: Half) -> Result<SessionId, &'static str> {
+        let session = self.round.remove(half)?;
+        self.names.remove(&session);
+        if let Some(connection) = self.connections.remove(&session) {
+            let _ = connection.queue.try_send(ServerMessage::Error {
+                code: "removed".into(),
+            });
+        }
+        Ok(session)
+    }
+
+    fn start(&mut self) -> Result<(), &'static str> {
+        let prompts = &self.config.prompts;
+        let index = self.round.round_id() % prompts.len() as u64;
+        let prompt = prompts[index as usize].clone();
+        let out = self
+            .round
+            .start(prompt, self.config.round_duration, now())?;
+        self.framebuffer = blank();
+        self.dispatch(out);
+        Ok(())
+    }
+
+    fn status(&self) -> Status {
+        Status {
+            phase: self.round.phase(),
+            round_id: self.round.round_id(),
+            sessions: self
+                .names
+                .iter()
+                .map(|(&session, name)| SessionStatus {
+                    session,
+                    name: name.clone(),
+                    connected: self.connections.contains_key(&session),
+                    half: self.round.assigned_half(session),
+                })
+                .collect(),
+        }
+    }
+
+    /// Queue each delivery on its connection in order. A full or closed queue
+    /// disconnects that connection, so it never silently misses a message.
+    fn dispatch(&mut self, deliveries: Vec<Delivery>) {
+        for delivery in deliveries {
+            let Some(connection) = self.connections.get(&delivery.session) else {
+                continue;
+            };
+            if connection.generation != delivery.generation {
+                continue;
+            }
+            if connection.queue.try_send(delivery.message).is_err() {
+                self.connections.remove(&delivery.session);
+                let _ = self.round.disconnect(delivery.session, delivery.generation);
+            }
+        }
+    }
+}

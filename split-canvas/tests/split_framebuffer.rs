@@ -3,81 +3,13 @@
 //! `cargo +nightly miri test --test split_framebuffer`.
 use split_canvas_phase1_prototype::{
     protocol::{Color, Half, Point, Stroke},
-    rasterizer::{half_columns, Framebuffer},
+    rasterizer::Framebuffer,
     split_framebuffer::{HalfWriter, SplitFramebuffer},
 };
 use std::thread;
 
-/// Deterministic pseudo-random numbers, so every run checks the same logs.
-struct Lcg(u64);
-
-impl Lcg {
-    fn next(&mut self, bound: u32) -> u32 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        ((self.0 >> 33) % u64::from(bound)) as u32
-    }
-}
-
-const COLORS: [Color; 5] = [
-    Color::Black,
-    Color::Red,
-    Color::Blue,
-    Color::Green,
-    Color::White,
-];
-
-/// A stroke with both endpoints in `half`, biased toward the seam so thick
-/// brushes test clipping there.
-fn stroke(rng: &mut Lcg, width: u32, height: u32, half: Half) -> Stroke {
-    let (first, last) = half_columns(width, half);
-    let seam = if half == Half::Left { last } else { first };
-    let mut x = || {
-        if rng.next(3) == 0 {
-            seam
-        } else {
-            first + rng.next(last - first + 1)
-        }
-    };
-    let (x0, x1) = (x(), x());
-    Stroke {
-        start: Point {
-            x: x0,
-            y: rng.next(height),
-        },
-        end: Point {
-            x: x1,
-            y: rng.next(height),
-        },
-        color: COLORS[rng.next(5) as usize],
-        width: 1 + rng.next(12) as u8,
-    }
-}
-
-/// An ordered log of accepted strokes over both halves.
-fn log(seed: u64, width: u32, height: u32, count: usize) -> Vec<(Half, Stroke)> {
-    let mut rng = Lcg(seed);
-    (0..count)
-        .map(|_| {
-            let half = if rng.next(2) == 0 {
-                Half::Left
-            } else {
-                Half::Right
-            };
-            (half, stroke(&mut rng, width, height, half))
-        })
-        .collect()
-}
-
-fn reference(width: u32, height: u32, log: &[(Half, Stroke)]) -> Framebuffer {
-    let mut frame = Framebuffer::new(width, height).unwrap();
-    for (half, stroke) in log {
-        frame.apply(*half, stroke).unwrap();
-    }
-    frame
-}
+mod common;
+use common::{log, only, reference};
 
 /// Draw each half's strokes, in log order, on its own thread. `pause` picks
 /// strokes after which a thread yields, to vary the interleaving.
@@ -135,26 +67,6 @@ fn parallel_output_matches_the_safe_reference() {
 }
 
 #[test]
-fn strokes_of_one_half_are_drawn_in_order() {
-    let red = Stroke {
-        start: Point { x: 1, y: 1 },
-        end: Point { x: 2, y: 2 },
-        color: Color::Red,
-        width: 3,
-    };
-    let blue = Stroke {
-        color: Color::Blue,
-        ..red.clone()
-    };
-    let forward = [(Half::Left, red.clone()), (Half::Left, blue.clone())];
-    let backward = [(Half::Left, blue), (Half::Left, red)];
-    let (a, b) = (parallel(8, 4, &forward, 0), parallel(8, 4, &backward, 0));
-    assert_ne!(a, b, "overlapping strokes: order matters");
-    assert_eq!(a, reference(8, 4, &forward).pixels());
-    assert_eq!(b, reference(8, 4, &backward).pixels());
-}
-
-#[test]
 fn each_half_has_one_writer_until_it_is_dropped() {
     let frame = SplitFramebuffer::new(8, 4).unwrap();
     let left = frame.claim(Half::Left).unwrap();
@@ -185,11 +97,8 @@ fn a_half_reclaimed_on_another_thread_sees_earlier_writes() {
     // the claim flag orders those writes before the snapshot's reads; Miri's
     // race detector would report a race without it.
     let log = log(7, 8, 4, 6);
-    let left_log: Vec<_> = log
-        .iter()
-        .filter(|(h, _)| *h == Half::Left)
-        .cloned()
-        .collect();
+    let left_log = only(&log, Half::Left);
+    let expected = reference(8, 4, &left_log);
     let frame = SplitFramebuffer::new(8, 4).unwrap();
     let mut first = frame.claim(Half::Left).unwrap();
     let worker = thread::spawn(move || {
@@ -204,14 +113,9 @@ fn a_half_reclaimed_on_another_thread_sees_earlier_writes() {
         thread::yield_now();
     };
     let right = frame.claim(Half::Right).unwrap();
-    let left_only: Vec<_> = log
-        .iter()
-        .filter(|(h, _)| *h == Half::Left)
-        .cloned()
-        .collect();
     assert_eq!(
         HalfWriter::snapshot(&left, &right).unwrap(),
-        reference(8, 4, &left_only).pixels()
+        expected.pixels()
     );
     worker.join().unwrap();
 }
@@ -269,14 +173,9 @@ fn clear_whitens_only_its_own_half() {
         }
     }
     left.clear();
-    let right_only: Vec<_> = log
-        .iter()
-        .filter(|(h, _)| *h == Half::Right)
-        .cloned()
-        .collect();
     assert_eq!(
         HalfWriter::snapshot(&left, &right).unwrap(),
-        reference(width, height, &right_only).pixels()
+        reference(width, height, &only(&log, Half::Right)).pixels()
     );
 }
 

@@ -1,12 +1,14 @@
 //! Event-loop tests on a paused Tokio clock: time moves only when a test advances
 //! it, or when every task is idle and the loop is waiting for its deadline timer.
 use split_canvas_phase1_prototype::{
-    game::{spawn, Config, Connection, Handle, SessionToken, Status, MAX_SESSIONS},
-    protocol::{ClientMessage, Color, Half, Phase, Point, ServerMessage, Stroke, HEIGHT, WIDTH},
-    rasterizer::Framebuffer,
+    game::{spawn, Config, Connection, Handle, SessionToken, Status, MAX_SESSIONS, QUEUE_HEADROOM},
+    protocol::{ClientMessage, Color, Half, Phase, Point, ServerMessage, Stroke},
 };
 use std::time::Duration;
 use tokio::time::advance;
+
+mod common;
+use common::{accepted, blank, error, replay, reveals_prompt};
 
 const ROUND: Duration = Duration::from_secs(90);
 
@@ -31,56 +33,12 @@ fn submit(round_id: u64, command_id: u64, stroke: Stroke) -> ClientMessage {
     }
 }
 
-fn error(code: &str) -> ServerMessage {
-    ServerMessage::Error { code: code.into() }
-}
-
 fn drain(connection: &mut Connection) -> Vec<ServerMessage> {
     let mut messages = Vec::new();
     while let Ok(message) = connection.outbound.try_recv() {
         messages.push(message);
     }
     messages
-}
-
-fn accepted(messages: &[ServerMessage]) -> Vec<(u64, Half)> {
-    messages
-        .iter()
-        .filter_map(|m| match m {
-            ServerMessage::StrokeAccepted {
-                sequence, author, ..
-            } => Some((*sequence, *author)),
-            _ => None,
-        })
-        .collect()
-}
-
-fn reveals_prompt(messages: &[ServerMessage]) -> bool {
-    messages.iter().any(|m| {
-        matches!(
-            m,
-            ServerMessage::Prompt { .. } | ServerMessage::RoundEnded { .. }
-        )
-    })
-}
-
-fn blank() -> Framebuffer {
-    Framebuffer::new(WIDTH, HEIGHT).unwrap()
-}
-
-/// What a client would draw from its messages, clearing at each replay.
-fn replay(messages: &[ServerMessage]) -> Framebuffer {
-    let mut framebuffer = blank();
-    for message in messages {
-        match message {
-            ServerMessage::ReplayStart { .. } => framebuffer = blank(),
-            ServerMessage::StrokeAccepted { author, stroke, .. } => {
-                framebuffer.apply(*author, stroke).unwrap()
-            }
-            _ => {}
-        }
-    }
-    framebuffer
 }
 
 /// Status is answered in order, so every earlier command has been processed.
@@ -150,6 +108,10 @@ async fn complete_round_is_private_until_the_deadline_reveals_it() {
     assert!(drain(&mut g.right).contains(&prompt));
     assert!(!reveals_prompt(&drain(&mut g.audience)));
     assert_eq!(g.handle.remove(Half::Left).await, Err("not lobby"));
+    assert_eq!(
+        g.handle.assign(g.audience.id.session(), Half::Left).await,
+        Err("not lobby")
+    );
 
     let (l, r) = (g.left.id, g.right.id);
     g.handle
@@ -403,13 +365,14 @@ async fn removed_player_is_closed_and_cannot_resume() {
 async fn slow_client_is_disconnected_instead_of_missing_messages() {
     let mut config = config();
     config.max_strokes = 2;
-    config.outbound_capacity = 10;
+    let capacity = 2 + QUEUE_HEADROOM;
     let mut g = Game::started(config).await;
     drain(&mut g.audience);
     // The left client never reads: Joined plus 4 lobby/start messages are
-    // queued, then 2 acceptances and 8 "stroke limit reached" errors overflow 10.
+    // queued, then 2 acceptances and "stroke limit reached" errors until the
+    // queue is full; the next message disconnects it.
     let l = g.left.id;
-    for command_id in 0..10 {
+    for command_id in 0..capacity as u64 + 10 {
         g.handle
             .send(
                 l,
@@ -423,7 +386,7 @@ async fn slow_client_is_disconnected_instead_of_missing_messages() {
         (status.sessions[0].connected, status.sessions[0].half),
         (false, Some(Half::Left))
     );
-    assert_eq!(drain(&mut g.left).len(), 10);
+    assert_eq!(drain(&mut g.left).len(), capacity);
     assert!(g.left.outbound.recv().await.is_none());
     assert_eq!(
         accepted(&drain(&mut g.audience)),
@@ -448,12 +411,9 @@ async fn invalid_configuration_and_names_are_rejected() {
     let mut short = config();
     short.round_duration = Duration::ZERO;
     assert_eq!(spawn(short).err(), Some("invalid round duration"));
-    let mut small = config();
-    small.outbound_capacity = small.max_strokes;
-    assert_eq!(
-        spawn(small).err(),
-        Some("outbound queue must hold a full replay")
-    );
+    let mut none = config();
+    none.max_strokes = 0;
+    assert_eq!(spawn(none).err(), Some("invalid stroke limit"));
 
     let handle = spawn(config()).unwrap();
     assert_eq!(handle.join("  ".into()).await.err(), Some("invalid name"));

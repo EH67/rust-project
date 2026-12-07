@@ -6,14 +6,16 @@ use split_canvas_phase1_prototype::{
     game::{self, Config, Handle},
     net,
     protocol::{
-        ClientMessage, Color, Envelope, Half, Phase, Point, ServerMessage, Stroke, HEIGHT,
-        MAX_MESSAGE_BYTES, VERSION, WIDTH,
+        ClientMessage, Color, Envelope, Half, Phase, Point, ServerMessage, Stroke,
+        MAX_MESSAGE_BYTES, VERSION,
     },
-    rasterizer::Framebuffer,
 };
 use std::time::Duration;
 use tokio::{net::TcpStream, time::timeout};
 use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
+
+mod common;
+use common::{accepted, error, replay, reveals_prompt};
 
 const WAIT: Duration = Duration::from_secs(5);
 const PROMPT: &str = "lighthouse";
@@ -120,49 +122,8 @@ impl Client {
     }
 }
 
-fn error(code: &str) -> ServerMessage {
-    ServerMessage::Error { code: code.into() }
-}
-
 fn is_ended(m: &ServerMessage) -> bool {
     matches!(m, ServerMessage::RoundEnded { .. })
-}
-
-fn reveals_prompt(messages: &[ServerMessage]) -> bool {
-    messages.iter().any(|m| {
-        matches!(
-            m,
-            ServerMessage::Prompt { .. } | ServerMessage::RoundEnded { .. }
-        )
-    })
-}
-
-fn accepted(messages: &[ServerMessage]) -> Vec<(u64, Half)> {
-    messages
-        .iter()
-        .filter_map(|m| match m {
-            ServerMessage::StrokeAccepted {
-                sequence, author, ..
-            } => Some((*sequence, *author)),
-            _ => None,
-        })
-        .collect()
-}
-
-fn replay(messages: &[ServerMessage]) -> Framebuffer {
-    let mut framebuffer = Framebuffer::new(WIDTH, HEIGHT).unwrap();
-    for message in messages {
-        match message {
-            ServerMessage::ReplayStart { .. } => {
-                framebuffer = Framebuffer::new(WIDTH, HEIGHT).unwrap()
-            }
-            ServerMessage::StrokeAccepted { author, stroke, .. } => {
-                framebuffer.apply(*author, stroke).unwrap()
-            }
-            _ => {}
-        }
-    }
-    framebuffer
 }
 
 async fn assign(handle: &Handle, name: &str, half: Half) {
@@ -289,48 +250,27 @@ async fn reconnect_during_live_drawing_keeps_order_and_privacy() {
     assert_eq!(replay(&after), server);
 }
 
+/// Token rules are tested in `tests/game.rs`; this checks what the socket sees:
+/// an error, then the server closing the connection.
 #[tokio::test]
-async fn tokens_cannot_be_guessed_reused_or_kept_after_removal() {
+async fn bad_replaced_and_removed_tokens_close_the_socket() {
     let (handle, url) = server(Duration::from_secs(60)).await;
     let mut stranger = Client::resume(&url, "0123456789abcdef").await;
     assert_eq!(stranger.recv().await, Some(error("invalid token")));
     assert!(stranger.closed().await);
 
     let (mut ana, token) = Client::join(&url, "Ana").await;
-    let (_ben, _) = Client::join(&url, "Ben").await;
-    let (_twin, twin_token) = Client::join(&url, "Ana").await;
-    assert_ne!(token, twin_token, "same name, separate session");
-    let status = handle.status().await.unwrap();
-    assert_eq!(
-        status.sessions.iter().filter(|s| s.name == "Ana").count(),
-        2
-    );
-    let ana_id = status.sessions[0].session;
-    let twin_id = status.sessions[2].session;
-
-    // Reusing a live token replaces the old connection.
     let mut ana2 = Client::resume(&url, &token).await;
     ana2.until(|m| matches!(m, ServerMessage::RoundState { .. }))
         .await;
-    assert_eq!(
-        ana.until(|m| matches!(m, ServerMessage::Error { .. }))
-            .await
-            .last(),
-        Some(&error("replaced"))
-    );
+    let last = ana
+        .until(|m| matches!(m, ServerMessage::Error { .. }))
+        .await;
+    assert_eq!(last.last(), Some(&error("replaced")));
     assert!(ana.closed().await);
 
-    // Removal and replacement are refused during a round.
-    handle.assign(ana_id, Half::Left).await.unwrap();
-    assign(&handle, "Ben", Half::Right).await;
-    handle.start().await.unwrap();
-    assert_eq!(handle.remove(Half::Left).await, Err("not lobby"));
-    assert_eq!(handle.assign(twin_id, Half::Left).await, Err("not lobby"));
-
-    // In the lobby, removal closes the player and kills the token.
-    handle.reset().await.unwrap();
-    handle.assign(ana_id, Half::Left).await.unwrap();
-    assert_eq!(handle.remove(Half::Left).await, Ok(ana_id));
+    assign(&handle, "Ana", Half::Left).await;
+    handle.remove(Half::Left).await.unwrap();
     let last = ana2
         .until(|m| matches!(m, ServerMessage::Error { .. }))
         .await;
@@ -339,7 +279,6 @@ async fn tokens_cannot_be_guessed_reused_or_kept_after_removal() {
     let mut reclaim = Client::resume(&url, &token).await;
     assert_eq!(reclaim.recv().await, Some(error("invalid token")));
     assert!(reclaim.closed().await);
-    handle.assign(twin_id, Half::Left).await.unwrap();
 }
 
 #[tokio::test]

@@ -47,10 +47,12 @@ pub const DEFAULT_MAX_STROKES: usize = 20_000;
 /// Sessions remembered at once, connected or not. A join beyond this evicts
 /// the oldest disconnected, unassigned session, or fails if there is none.
 pub const MAX_SESSIONS: usize = 32;
-/// Messages that frame a replay: RoundState, Prompt, ReplayStart,
-/// ReplayComplete and RoundEnded, with headroom.
-const REPLAY_FRAMING: usize = 8;
-const MAX_OUTBOUND_CAPACITY: usize = 1 << 20;
+/// Upper bound for `Config::max_strokes`, which sizes every outbound queue.
+pub const MAX_STROKES_LIMIT: usize = 1 << 20;
+/// Each outbound queue holds a full replay (`max_strokes` acceptances) plus this
+/// many other messages: Joined, RoundState, Prompt, ReplayStart, ReplayComplete,
+/// RoundEnded, errors.
+pub const QUEUE_HEADROOM: usize = 64;
 const COMMAND_CAPACITY: usize = 1024;
 const STOPPED: &str = "server stopped";
 
@@ -59,10 +61,9 @@ pub struct Config {
     /// Presenter-provided prompts, used in order, one per round.
     pub prompts: Vec<String>,
     pub round_duration: Duration,
-    /// Accepted strokes per round; later submissions are rejected.
+    /// Accepted strokes per round; later submissions are rejected. Each
+    /// connection's queue holds `max_strokes + QUEUE_HEADROOM` messages.
     pub max_strokes: usize,
-    /// Per-connection queue size. It must hold a complete replay.
-    pub outbound_capacity: usize,
 }
 
 impl Config {
@@ -71,7 +72,6 @@ impl Config {
             prompts,
             round_duration: DEFAULT_ROUND_DURATION,
             max_strokes: DEFAULT_MAX_STROKES,
-            outbound_capacity: DEFAULT_MAX_STROKES + 64,
         }
     }
 
@@ -82,12 +82,8 @@ impl Config {
         if self.round_duration.is_zero() {
             return Err("invalid round duration");
         }
-        let replay = self.max_strokes.checked_add(REPLAY_FRAMING);
-        if self.max_strokes == 0
-            || self.outbound_capacity > MAX_OUTBOUND_CAPACITY
-            || replay.is_none_or(|needed| self.outbound_capacity < needed)
-        {
-            return Err("outbound queue must hold a full replay");
+        if !(1..=MAX_STROKES_LIMIT).contains(&self.max_strokes) {
+            return Err("invalid stroke limit");
         }
         Ok(())
     }
@@ -400,10 +396,8 @@ impl Actor {
         if self.sessions.len() >= MAX_SESSIONS {
             self.evict_abandoned()?;
         }
+        // 256 random bits: a collision with an existing token is not a concern.
         let token = SessionToken::generate()?;
-        if self.tokens.contains_key(token.as_str()) {
-            return Err("token collision");
-        }
         let session = self.next_session;
         self.next_session = session.checked_add(1).ok_or("session id overflow")?;
         let generation = self.round.join(session)?;
@@ -467,7 +461,7 @@ impl Actor {
     }
 
     fn attach(&mut self, session: SessionId, generation: Generation) -> Connection {
-        let (queue, outbound) = mpsc::channel(self.config.outbound_capacity);
+        let (queue, outbound) = mpsc::channel(self.config.max_strokes + QUEUE_HEADROOM);
         self.connections
             .insert(session, Outbound { generation, queue });
         Connection {

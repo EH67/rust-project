@@ -266,6 +266,11 @@ async fn start_requires_both_players_and_keeps_a_disconnected_slot() {
     let mut g = Game::lobby(config()).await;
     g.handle.disconnect(g.right.id).await.unwrap();
     assert_eq!(g.handle.start().await, Err("players not connected"));
+    g.handle.disconnect(g.audience.id).await.unwrap();
+    assert_eq!(
+        g.handle.assign(g.audience.id.session(), Half::Left).await,
+        Err("session not connected")
+    );
     let status = sync(&g.handle).await;
     assert_eq!(status.phase, Phase::Lobby);
     let right = &status.sessions[1];

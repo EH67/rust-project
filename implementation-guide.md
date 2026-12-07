@@ -111,7 +111,7 @@ Keep it on localhost until the Phase 10 tunnel test. A successful local run does
 
 ## 4. Implement standalone round-state logic
 
-- [x] **Done** — Added a standalone serialized `Round` state machine for joins, slots, strokes, disconnects, reconnects and deadlines, including per-session command ID rejection. The server event loop and network integration are in Phases 5–6.
+- [x] **Done** — Added a standalone serialized `Round` state machine for joins, slots, strokes, disconnects, reconnects and deadlines, including per-session command ID rejection. The server event loop and network integration are in Phases 5–6. Later, connection state (connected or not, and which connection is current) moved into `game.rs` alone; `Round` keeps members, slots and the game rules.
 - [x] **Done** — The state machine accepts an injected monotonic timestamp at its serialized decision point and rejects strokes processed at or after the deadline, even if queued earlier. The boundary is tested; the eventual event loop must provide the server clock.
 - [x] **Done** — The state machine generates ordered, role-filtered deliveries and tests prompt and stroke privacy and continued drawing during disconnect. Actual delivery and queue ordering are in Phase 6.
 - [x] **Done** — The state machine ends once, freezes its ordered log, and generates a full replay and prompt reveal; reset aborts without revealing. State tests cover deadline and reconnect boundaries. Client reveal and real connection races are in Phases 6 and 9.

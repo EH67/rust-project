@@ -1,33 +1,30 @@
 //! Serialized authoritative round state. A single owner must call these methods
 //! with a monotonic clock; networking, authentication and timers are separate.
+//!
+//! The round knows which sessions are members and which hold a half, but not
+//! whether they are connected. It addresses every member; the owner drops
+//! deliveries for sessions without a live connection and enforces the rules
+//! that depend on one (assign and start need connected players).
 use crate::protocol::{
     validate_submission, ClientMessage, Half, Phase, ServerMessage, Stroke, SubmissionContext,
 };
 use std::{
-    collections::BTreeMap,
+    collections::BTreeSet,
     time::{Duration, Instant},
 };
 
 pub type SessionId = u64;
-pub type Generation = u64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delivery {
     pub session: SessionId,
-    pub generation: Generation,
     pub message: ServerMessage,
 }
 
-#[derive(Debug)]
-struct Session {
-    connected: bool,
-    generation: Generation,
-}
-
-/// One instance is owned by one event loop. IDs and generations are internal
+/// One instance is owned by one event loop. Session IDs are internal
 /// capabilities; the network layer must authenticate before invoking methods.
 pub struct Round {
-    sessions: BTreeMap<SessionId, Session>,
+    members: BTreeSet<SessionId>,
     slots: [Option<SessionId>; 2],
     phase: Phase,
     round_id: u64,
@@ -44,7 +41,7 @@ impl Default for Round {
 impl Round {
     pub fn new() -> Self {
         Self {
-            sessions: BTreeMap::new(),
+            members: BTreeSet::new(),
             slots: [None, None],
             phase: Phase::Lobby,
             round_id: 0,
@@ -67,6 +64,10 @@ impl Round {
     pub fn assigned_half(&self, id: SessionId) -> Option<Half> {
         self.half(id)
     }
+    /// The session holding `half`, if any.
+    pub fn player(&self, half: Half) -> Option<SessionId> {
+        self.slots[Self::slot(half)]
+    }
     /// Number of accepted strokes in the current round.
     pub fn stroke_count(&self) -> usize {
         self.strokes.len()
@@ -86,78 +87,31 @@ impl Round {
             None
         }
     }
-    fn connected(&self, id: SessionId, generation: Generation) -> bool {
-        self.sessions
-            .get(&id)
-            .is_some_and(|s| s.connected && s.generation == generation)
-    }
-    fn delivery(&self, id: SessionId, message: ServerMessage) -> Option<Delivery> {
-        let s = self.sessions.get(&id)?;
-        s.connected.then_some(Delivery {
+    fn delivery(id: SessionId, message: ServerMessage) -> Delivery {
+        Delivery {
             session: id,
-            generation: s.generation,
             message,
-        })
+        }
     }
     fn broadcast(&self, message: ServerMessage) -> Vec<Delivery> {
-        self.sessions
-            .keys()
-            .filter_map(|id| self.delivery(*id, message.clone()))
+        self.members
+            .iter()
+            .map(|id| Self::delivery(*id, message.clone()))
             .collect()
     }
-    /// Register an already-authenticated unique session and connection.
-    pub fn join(&mut self, id: SessionId) -> Result<Generation, &'static str> {
-        if self.sessions.contains_key(&id) {
+    /// Register an already-authenticated unique session.
+    pub fn join(&mut self, id: SessionId) -> Result<(), &'static str> {
+        if !self.members.insert(id) {
             return Err("session exists");
         }
-        self.sessions.insert(
-            id,
-            Session {
-                connected: true,
-                generation: 1,
-            },
-        );
-        Ok(1)
-    }
-    pub fn disconnect(
-        &mut self,
-        id: SessionId,
-        generation: Generation,
-    ) -> Result<(), &'static str> {
-        if !self.connected(id, generation) {
-            return Err("stale connection");
-        }
-        self.sessions.get_mut(&id).unwrap().connected = false;
         Ok(())
-    }
-    /// Reconnect invalidates the previous generation. The returned ordered
-    /// snapshot and future deliveries must be queued on the same connection.
-    pub fn reconnect(
-        &mut self,
-        id: SessionId,
-        now: Instant,
-    ) -> Result<(Generation, Vec<Delivery>), &'static str> {
-        if !self.sessions.contains_key(&id) {
-            return Err("unknown session");
-        }
-        let ended = self.advance(now);
-        let session = self.sessions.get_mut(&id).unwrap();
-        session.generation = session
-            .generation
-            .checked_add(1)
-            .ok_or("generation overflow")?;
-        session.connected = true;
-        let generation = session.generation;
-        let mut output = ended;
-        output.extend(self.snapshot(id));
-        Ok((generation, output))
     }
     pub fn assign(&mut self, id: SessionId, half: Half) -> Result<(), &'static str> {
         if self.phase != Phase::Lobby {
             return Err("not lobby");
         }
-        if !self.sessions.get(&id).is_some_and(|s| s.connected) {
-            return Err("session not connected");
+        if !self.members.contains(&id) {
+            return Err("unknown session");
         }
         if self.slots[Self::slot(half)].is_some() || self.half(id).is_some() {
             return Err("slot or session already assigned");
@@ -165,19 +119,15 @@ impl Round {
         self.slots[Self::slot(half)] = Some(id);
         Ok(())
     }
-    /// Forget a disconnected, unassigned session, freeing room in the lobby.
+    /// Forget an unassigned session, freeing room in the lobby.
     pub fn forget(&mut self, id: SessionId) -> Result<(), &'static str> {
         if self.half(id).is_some() {
             return Err("session assigned");
         }
-        match self.sessions.get(&id) {
-            Some(session) if session.connected => Err("session connected"),
-            Some(_) => {
-                self.sessions.remove(&id);
-                Ok(())
-            }
-            None => Err("unknown session"),
+        if !self.members.remove(&id) {
+            return Err("unknown session");
         }
+        Ok(())
     }
     /// Removal invalidates the session; an old token must not map to it again.
     pub fn remove(&mut self, half: Half) -> Result<SessionId, &'static str> {
@@ -185,9 +135,10 @@ impl Round {
             return Err("not lobby");
         }
         let id = self.slots[Self::slot(half)].take().ok_or("empty slot")?;
-        self.sessions.remove(&id);
+        self.members.remove(&id);
         Ok(id)
     }
+    /// Both slots must be filled; the owner checks that both players are connected.
     pub fn start(
         &mut self,
         prompt: String,
@@ -200,10 +151,7 @@ impl Round {
         if prompt.trim().is_empty() || duration.is_zero() {
             return Err("invalid round settings");
         }
-        if !self.slots.iter().all(|id| {
-            id.and_then(|id| self.sessions.get(&id))
-                .is_some_and(|s| s.connected)
-        }) {
+        if self.slots.iter().any(Option::is_none) {
             return Err("players not connected");
         }
         let deadline = now.checked_add(duration).ok_or("deadline overflow")?;
@@ -214,46 +162,39 @@ impl Round {
         self.prompt = Some(prompt.clone());
         self.strokes.clear();
         let mut out = Vec::new();
-        for id in self.sessions.keys().copied() {
-            if let Some(d) = self.delivery(
+        for &id in &self.members {
+            out.push(Self::delivery(
                 id,
                 ServerMessage::RoundState {
                     round_id,
                     phase: self.phase,
                     half: self.half(id),
                 },
-            ) {
-                out.push(d);
-            }
+            ));
             if self.half(id).is_some() {
-                if let Some(d) = self.delivery(
+                out.push(Self::delivery(
                     id,
                     ServerMessage::Prompt {
                         round_id,
                         text: prompt.clone(),
                     },
-                ) {
-                    out.push(d);
-                }
+                ));
             }
         }
         Ok(out)
     }
     /// Applies timeout first. At or after the deadline the stroke is rejected,
     /// even if it entered the queue earlier. Deliveries include timeout events.
+    /// The owner must pass only strokes from a session's current connection.
     pub fn submit(
         &mut self,
         id: SessionId,
-        generation: Generation,
         round_id: u64,
         command_id: u64,
         stroke: Stroke,
         now: Instant,
     ) -> (Result<(), &'static str>, Vec<Delivery>) {
         let mut out = self.advance(now);
-        if !self.connected(id, generation) {
-            return (Err("stale connection"), out);
-        }
         let half = self.half(id);
         let request = ClientMessage::SubmitStroke {
             round_id,
@@ -281,11 +222,9 @@ impl Round {
             stroke,
         };
         self.strokes.push((id, message.clone()));
-        for recipient in self.sessions.keys().copied() {
+        for &recipient in &self.members {
             if self.half(recipient).is_none() || recipient == id {
-                if let Some(d) = self.delivery(recipient, message.clone()) {
-                    out.push(d);
-                }
+                out.push(Self::delivery(recipient, message.clone()));
             }
         }
         (Ok(()), out)
@@ -300,28 +239,22 @@ impl Round {
         self.deadline = None;
         let mut out = Vec::new();
         for id in self.slots.into_iter().flatten() {
-            if let Some(d) = self.delivery(
+            out.push(Self::delivery(
                 id,
                 ServerMessage::ReplayStart {
                     round_id: self.round_id,
                 },
-            ) {
-                out.push(d);
-            }
+            ));
             for (_, msg) in &self.strokes {
-                if let Some(d) = self.delivery(id, msg.clone()) {
-                    out.push(d);
-                }
+                out.push(Self::delivery(id, msg.clone()));
             }
-            if let Some(d) = self.delivery(
+            out.push(Self::delivery(
                 id,
                 ServerMessage::ReplayComplete {
                     round_id: self.round_id,
                     through_sequence: self.strokes.len() as u64,
                 },
-            ) {
-                out.push(d);
-            }
+            ));
         }
         out.extend(self.broadcast(ServerMessage::RoundEnded {
             round_id: self.round_id,
@@ -329,9 +262,10 @@ impl Round {
         }));
         out
     }
-    /// Callers must clear client framebuffer before applying this snapshot.
+    /// The member's whole authorized view, for a new connection. Callers must
+    /// clear the client framebuffer before applying it.
     pub fn snapshot(&self, id: SessionId) -> Vec<Delivery> {
-        if !self.sessions.get(&id).is_some_and(|s| s.connected) {
+        if !self.members.contains(&id) {
             return Vec::new();
         }
         let half = self.half(id);
@@ -368,7 +302,7 @@ impl Round {
         }
         messages
             .into_iter()
-            .filter_map(|m| self.delivery(id, m))
+            .map(|m| Self::delivery(id, m))
             .collect()
     }
     pub fn reset(&mut self) -> Vec<Delivery> {

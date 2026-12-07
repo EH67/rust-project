@@ -29,7 +29,7 @@ use crate::{
     protocol::{validate_name, ClientMessage, Half, Phase, ServerMessage, HEIGHT, WIDTH},
     rasterizer::Framebuffer,
     renderer::ParallelRenderer,
-    round::{Delivery, Generation, Round, SessionId},
+    round::{Delivery, Round, SessionId},
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -55,6 +55,9 @@ pub const MAX_STROKES_LIMIT: usize = 1 << 20;
 pub const QUEUE_HEADROOM: usize = 64;
 const COMMAND_CAPACITY: usize = 1024;
 const STOPPED: &str = "server stopped";
+
+/// Counts the connections of one session; only the newest one is current.
+type Generation = u64;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -208,7 +211,6 @@ pub fn spawn(config: Config) -> Result<Handle, &'static str> {
         renderer: ParallelRenderer::new(WIDTH, HEIGHT)?,
         sessions: BTreeMap::new(),
         tokens: HashMap::new(),
-        connections: BTreeMap::new(),
         next_session: 1,
     };
     tokio::spawn(actor.run(receiver));
@@ -296,14 +298,15 @@ impl Handle {
     }
 }
 
-struct Outbound {
-    generation: Generation,
-    queue: mpsc::Sender<ServerMessage>,
-}
-
+/// Everything the loop knows about one session's identity and connection. The
+/// round knows only membership and halves.
 struct SessionInfo {
     name: String,
     token: String,
+    /// The current (or last) connection's generation.
+    generation: Generation,
+    /// The current connection's queue; `None` while disconnected.
+    queue: Option<mpsc::Sender<ServerMessage>>,
 }
 
 struct Actor {
@@ -312,7 +315,6 @@ struct Actor {
     renderer: ParallelRenderer,
     sessions: BTreeMap<SessionId, SessionInfo>,
     tokens: HashMap<String, SessionId>,
-    connections: BTreeMap<SessionId, Outbound>,
     next_session: SessionId,
 }
 
@@ -361,8 +363,7 @@ impl Actor {
             Command::Message { from, message } => self.message(from, message),
             Command::Disconnect { from } => {
                 if self.is_current(from) {
-                    self.connections.remove(&from.session);
-                    let _ = self.round.disconnect(from.session, from.generation);
+                    self.detach(from.session);
                 }
             }
             Command::Assign {
@@ -400,19 +401,20 @@ impl Actor {
         let token = SessionToken::generate()?;
         let session = self.next_session;
         self.next_session = session.checked_add(1).ok_or("session id overflow")?;
-        let generation = self.round.join(session)?;
+        self.round.join(session)?;
         self.tokens.insert(token.0.clone(), session);
         self.sessions.insert(
             session,
             SessionInfo {
                 name: name.trim().to_owned(),
                 token: token.0.clone(),
+                generation: 0,
+                queue: None,
             },
         );
-        let connection = self.attach(session, generation);
+        let connection = self.attach(session);
         let mut out = vec![Delivery {
             session,
-            generation,
             message: ServerMessage::Joined {
                 token: token.0.clone(),
             },
@@ -427,9 +429,7 @@ impl Actor {
             .sessions
             .keys()
             .copied()
-            .find(|&id| {
-                !self.connections.contains_key(&id) && self.round.assigned_half(id).is_none()
-            })
+            .find(|&id| !self.connected(id) && self.round.assigned_half(id).is_none())
             .ok_or("server full")?;
         self.round.forget(oldest)?;
         self.forget(oldest);
@@ -442,41 +442,56 @@ impl Actor {
         if let Some(info) = self.sessions.remove(&session) {
             self.tokens.remove(&info.token);
         }
-        self.connections.remove(&session);
     }
 
     fn resume(&mut self, token: &str) -> Result<Connection, &'static str> {
         let session = *self.tokens.get(token).ok_or("invalid token")?;
-        let (generation, out) = self.round.reconnect(session, now())?;
-        if let Some(old) = self.connections.get(&session) {
-            let _ = old.queue.try_send(ServerMessage::Error {
+        // End an overdue round first, while any old connection is still current,
+        // so the new connection gets exactly one replay: its snapshot.
+        let ended = self.round.advance(now());
+        self.dispatch(ended);
+        if let Some(old) = self.sessions.get(&session).and_then(|s| s.queue.as_ref()) {
+            let _ = old.try_send(ServerMessage::Error {
                 code: "replaced".into(),
             });
         }
-        // Replacing the entry drops the old queue, which closes the old connection.
-        // Deliveries addressed to the old generation are then discarded.
-        let connection = self.attach(session, generation);
-        self.dispatch(out);
+        let connection = self.attach(session);
+        let snapshot = self.round.snapshot(session);
+        self.dispatch(snapshot);
         Ok(connection)
     }
 
-    fn attach(&mut self, session: SessionId, generation: Generation) -> Connection {
+    /// Open a new connection for `session`. Replacing the queue closes any old
+    /// connection, and the new generation makes its `ConnectionId` stale.
+    fn attach(&mut self, session: SessionId) -> Connection {
         let (queue, outbound) = mpsc::channel(self.config.max_strokes + QUEUE_HEADROOM);
-        self.connections
-            .insert(session, Outbound { generation, queue });
+        let info = self.sessions.get_mut(&session).expect("known session");
+        info.generation += 1;
+        info.queue = Some(queue);
         Connection {
             id: ConnectionId {
                 session,
-                generation,
+                generation: info.generation,
             },
             outbound,
         }
     }
 
+    /// Close the session's connection. Its slot, if any, stays reserved.
+    fn detach(&mut self, session: SessionId) {
+        if let Some(info) = self.sessions.get_mut(&session) {
+            info.queue = None;
+        }
+    }
+
+    fn connected(&self, session: SessionId) -> bool {
+        self.sessions
+            .get(&session)
+            .is_some_and(|s| s.queue.is_some())
+    }
+
     fn is_current(&self, id: ConnectionId) -> bool {
-        self.connections
-            .get(&id.session)
-            .is_some_and(|c| c.generation == id.generation)
+        self.connected(id.session) && self.sessions[&id.session].generation == id.generation
     }
 
     fn message(&mut self, from: ConnectionId, message: ClientMessage) {
@@ -494,7 +509,6 @@ impl Actor {
         if let Err(code) = result {
             self.dispatch(vec![Delivery {
                 session: from.session,
-                generation: from.generation,
                 message: ServerMessage::Error { code: code.into() },
             }]);
         }
@@ -511,14 +525,9 @@ impl Actor {
             return Err("stroke limit reached");
         }
         let half = self.round.assigned_half(from.session);
-        let (result, out) = self.round.submit(
-            from.session,
-            from.generation,
-            round_id,
-            command_id,
-            stroke.clone(),
-            now(),
-        );
+        let (result, out) =
+            self.round
+                .submit(from.session, round_id, command_id, stroke.clone(), now());
         if let (Ok(()), Some(half)) = (result, half) {
             // Accepted strokes reach each half's worker in sequence order. A
             // failure means a worker panicked; later snapshots report it.
@@ -530,6 +539,9 @@ impl Actor {
     }
 
     fn assign(&mut self, session: SessionId, half: Half) -> Result<(), &'static str> {
+        if !self.connected(session) {
+            return Err("session not connected");
+        }
         self.round.assign(session, half)?;
         // Tell the player which half they hold; the prompt waits for the start.
         let snapshot = self.round.snapshot(session);
@@ -539,8 +551,8 @@ impl Actor {
 
     fn remove(&mut self, half: Half) -> Result<SessionId, &'static str> {
         let session = self.round.remove(half)?;
-        if let Some(connection) = self.connections.get(&session) {
-            let _ = connection.queue.try_send(ServerMessage::Error {
+        if let Some(queue) = self.sessions.get(&session).and_then(|s| s.queue.as_ref()) {
+            let _ = queue.try_send(ServerMessage::Error {
                 code: "removed".into(),
             });
         }
@@ -549,6 +561,12 @@ impl Actor {
     }
 
     fn start(&mut self) -> Result<(), &'static str> {
+        let players_connected = [Half::Left, Half::Right]
+            .into_iter()
+            .all(|half| self.round.player(half).is_some_and(|id| self.connected(id)));
+        if !players_connected {
+            return Err("players not connected");
+        }
         let prompts = &self.config.prompts;
         let index = self.round.round_id() % prompts.len() as u64;
         let prompt = prompts[index as usize].clone();
@@ -575,7 +593,7 @@ impl Actor {
                 .map(|(&session, info)| SessionStatus {
                     session,
                     name: info.name.clone(),
-                    connected: self.connections.contains_key(&session),
+                    connected: info.queue.is_some(),
                     half: self.round.assigned_half(session),
                 })
                 .collect(),
@@ -586,15 +604,14 @@ impl Actor {
     /// disconnects that connection, so it never silently misses a message.
     fn dispatch(&mut self, deliveries: Vec<Delivery>) {
         for delivery in deliveries {
-            let Some(connection) = self.connections.get(&delivery.session) else {
+            let Some(info) = self.sessions.get_mut(&delivery.session) else {
                 continue;
             };
-            if connection.generation != delivery.generation {
+            let Some(queue) = &info.queue else {
                 continue;
-            }
-            if connection.queue.try_send(delivery.message).is_err() {
-                self.connections.remove(&delivery.session);
-                let _ = self.round.disconnect(delivery.session, delivery.generation);
+            };
+            if queue.try_send(delivery.message).is_err() {
+                info.queue = None;
             }
         }
     }

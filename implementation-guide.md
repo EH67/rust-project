@@ -2,13 +2,15 @@
 
 Status key: **Not Started**, In Progress, Blocked, Done. Every task starts Not Started; mark Done only after its acceptance checks pass. This is an implementation plan, not a claim that code exists.
 
-**Current state:** Phases 1–4 are complete as foundation milestones: the team reviewed the design, the prototype was confirmed on Windows and macOS, and shared protocol, safe rasterizer and round-state components have been implemented and tested. Phases 5–6 are complete: the server binary now runs the real game through one authoritative event loop (`src/game.rs`), with WebSocket clients, session tokens, reconnect, rate and size limits, and a presenter console on its terminal. The browser page and audience window are minimal clients for the new protocol; the full interfaces and admin page are Phase 8, and the WebAssembly rasterizer is not yet used by the player page (Phase 9). Phase 7 is implemented and tested: the server draws with the `unsafe` split framebuffer (`src/split_framebuffer.rs`, argued in `split-canvas/SAFETY.md`); it awaits a teammate's soundness review. Begin Phase 8 next. Final-game macOS, real-device and deployment checks remain in Phase 10.
+**Current state:** Phases 1–6 are implemented and tested, including the authoritative server, WebSocket connections, session tokens and reconnect. Phase 7's parallel framebuffer is implemented and tested, including Miri, but Emily's independent review of `split-canvas/SAFETY.md` and the API remains open. Phase 8's player, read-only audience and local admin interfaces are implemented; the user confirmed a complete local three-window round, reconnect, reset and resizing. Phase 9's player uses the shared Rust rasterizer compiled to WebAssembly, and fixed-log full-frame comparisons against the safe and parallel Rust renderers pass. Actual browser-canvas/server frame comparisons and network-throttling checks remain open. Phase 10 covers the final-game Mac, real-device, tunnel and demo rehearsals.
+
+**Before exposing the game publicly:** the public WebSocket currently accepts audience joins, and unassigned sessions receive both halves during drawing. Anyone with the game URL can therefore open a separate spectator session to see both halves. Decide whether that is acceptable for the demo or restrict audience access; assigned-player filtering alone does not prevent it.
 
 Phases 1–4 cover standalone components; marking them done does not mean the demo is complete. Integration, security, cross-device verification and deployment are explicit later milestones below.
 
 ## Final system at a glance
 
-- **Rust server on the presenters' laptop:** owns the round, two player slots and ordered stroke history; validates strokes, enforces the timer, and renders a combined framebuffer with the planned safe wrapper around the unsafe component.
+- **Rust server on the presenters' laptop:** owns the round, two player slots and ordered stroke history; validates strokes, enforces the timer, and renders a combined framebuffer with the safe parallel renderer around the unsafe component.
 - **Public game URL:** a Cloudflare Quick Tunnel exposes the server's game interface. Two assigned players open it in web browsers and draw on a web canvas. Players see their own half during drawing and both halves after the round.
 - **Audience display:** a separate, read-only Rust GUI window on the host shows both halves live and is projected to the class. It connects locally to the server and has no drawing controls. The prompt stays hidden from the audience until the round ends.
 - **Local admin page:** a private browser window on the host shows player connection status and lets presenters start and reset the game and manage slots. Its separate localhost-only interface is never routed through the public tunnel.
@@ -19,21 +21,21 @@ People join the lobby with display names; the presenter explicitly assigns two s
 
 The intended demo is one timed round, two simultaneous remote players drawing separate halves, and a read-only audience display. One authoritative Rust server orders validated strokes, enforces the deadline, supports session-token reconnection, and reveals the prompt when the round ends. A shared rasterizer should make live and replayed results agree. HW3's `scheduler.rs` supplies a useful pattern: a small unsafe module with private, non-copyable region capabilities and a documented safety argument.
 
-Resolve these before locking the protocol. Defaults below are planning assumptions, not changes to the proposal:
+The implemented architecture follows these decisions; the public audience-access caveat above still needs a decision:
 
 1. **Player privacy and reveal:** during the drawing phase, send each player only their own half and strokes, including on reconnect. Once the server ends the round for both players, send each player the complete drawing so both halves appear on their screens. The audience sees both halves throughout. Define and test the ordered transition from the private view to the complete view.
-2. **Framebuffer location:** keep authoritative ordered stroke history and a shared framebuffer on the Rust server for the unsafe parallel-rendering component; each browser retains its authorized view. Plan a shared Rust rasterizer compiled to WebAssembly for consistent browser pixels, subject to verification. The server must not leak the other half to players before the round ends.
+2. **Framebuffer location:** keep authoritative ordered stroke history and a shared framebuffer on the Rust server for the unsafe parallel-rendering component; each browser retains its role-filtered view. The browser uses the shared Rust rasterizer compiled to WebAssembly; integrated browser/server pixel comparison remains to be verified. An assigned player connection receives only its own half before the round ends, but the separate public audience-access caveat above applies.
 3. **Concurrency and ordering:** a single server task is authoritative for acceptance and ordering. Two rendering workers may work concurrently on separate halves, but preserve order within each half. A coherent snapshot must wait until both workers have applied all relevant commands through a specified sequence number. Cross-half operations commute only because their complete brush footprints are clipped to disjoint regions.
-4. **Stack:** browser canvas and WebSockets for players; Rust Tokio/axum for the server; a read-only native Rust audience GUI; and a local browser admin page. A shared Rust rasterizer compiled to WebAssembly is proposed for exact pixel consistency. Verify cross-platform behavior; see `phase1-architecture.md`.
+4. **Stack:** browser canvas, WebAssembly and WebSockets for players; Rust Tokio/axum for the server; a read-only native Rust audience GUI; and a local browser admin page. Cross-platform behavior still needs verification; see `phase1-architecture.md`.
 5. **Failure boundary:** server memory and session tokens disappear on server restart; durable recovery, internet deployment, authentication beyond session tokens, multiple rooms and scoring are outside the proposed first version unless the team decides otherwise.
 
 ## Planned class demo topology
 
 Run a Rust server process, a separate read-only Rust audience GUI window and a local admin page on the host laptop; project only the audience window to the classroom screen. Each player opens the public URL in a browser on their laptop. The server runs on the host laptop; use a Cloudflare Quick Tunnel as the primary connection path, so players can connect over the internet from different networks. The audience window connects locally to the same server and displays both halves throughout the round. Player browsers show their own half while drawing, then both halves after the round ends.
 
-Assume campus Wi-Fi may block device-to-device connections. For the primary tunnel setup, the host and players need internet access but need not be on the same Wi-Fi. The game server should listen on `127.0.0.1:8080` on the host; the tunnel connects to that local endpoint, while players use the HTTPS tunnel URL (or its secure WebSocket endpoint). Choose HTTP/WebSocket networking and confirm the actual client supports TLS and WebSocket URLs. The port is an example, not an existing server command.
+Assume campus Wi-Fi may block device-to-device connections. For the primary tunnel setup, the host and players need internet access but need not be on the same Wi-Fi. The game server listens on `127.0.0.1:8080` by default; the tunnel connects to that endpoint, while players use the HTTPS tunnel URL and secure WebSocket. Confirm the actual tunnel and client connections in rehearsal.
 
-For a fallback, test a phone hotspot or direct campus LAN if it permits peer connections; a private router or wired network is another option if available. A direct connection requires a reachable host LAN address, a server bound to that interface, and an appropriate host firewall rule. No setup can guarantee connectivity without an end-to-end rehearsal.
+For a fallback, test a phone hotspot or direct campus LAN if it permits peer connections; a private router or wired network is another option if available. The current game listener binds only to loopback, so a direct-LAN fallback would require an implementation/configuration change to bind a reachable interface and an appropriate host firewall rule. No setup can guarantee connectivity without an end-to-end rehearsal.
 
 ### Cloudflare Quick Tunnel: host setup
 
@@ -47,11 +49,11 @@ Only the host laptop needs `cloudflared`. A Quick Tunnel is free, needs no accou
 
 ### Local admin interface
 
-The server exposes a separate admin HTTP listener bound to `127.0.0.1:8081` (example port), and the presenter opens `http://127.0.0.1:8081` on the host. Cloudflare points only at the game listener on port 8080; never route the admin listener or its endpoints through that public interface. Protect admin actions with a strong local admin token and appropriate browser Origin/CSRF checks, since localhost alone does not prevent other local programs or web pages from attempting requests. Keep the admin page and token off the projected audience screen. Exact listener setup and commands will be implemented later.
+The server exposes a separate admin HTTP listener bound to `127.0.0.1:8081`; the presenter opens `http://localhost:8081` or `http://127.0.0.1:8081` on the host and enters the token printed in the server terminal. The listener checks the token and matching Host/Origin headers. Cloudflare must point only at the game listener on port 8080; never route the admin listener through it. Keep the admin page and token off the projected audience screen.
 
-- [ ] **Not Started** — Add an admin page listing joined sessions by display name and short distinguishing ID, with connection status and explicit assignment to left or right slots. Show both slots; provide Start Round, Reset and removal/reassignment controls. Require valid admin authorization on the server and validate each action against the current state.
-- [ ] **Not Started** — Allow Start only when both player slots are connected and the round is ready. The server, not the page, starts the timer and sends prompts. Enforce removal and replacement only in the lobby, and define how a presenter returns there from an active or finished round, including reset effects.
-- [ ] **Not Started** — Test that ordinary player/audience requests and the public tunnel cannot invoke or reach admin controls, that invalid tokens and cross-origin requests are rejected, and that valid local admin actions work without exposing the token or prompt to the audience.
+- [x] **Done** — The admin page lists sessions, connection status and both slots, and supports assignment, removal, Start and Reset through the authoritative event loop. Audience-role sessions cannot be assigned a slot.
+- [x] **Done** — The server requires both assigned players to be connected before starting, limits removal and replacement to the lobby, and handles Reset by clearing the slots and returning to the lobby.
+- [ ] **In Progress** — Automated local tests cover valid and invalid tokens, Host/Origin checks and separation from the game listener. Verify the same separation through the actual tunnel in Phase 10.
 
 The proposed stack and first-pass rules are documented in `phase1-architecture.md`; exact dependency versions and command-line syntax depend on the prototype. Players need a compatible web browser, not a native Rust executable.
 
@@ -66,12 +68,14 @@ The proposed stack and first-pass rules are documented in `phase1-architecture.m
 
 ### Run the game locally
 
-This runs the real game on one computer: the server with its presenter console, two browser players and the read-only Rust audience window. Install Rust and Cargo first. From the `rust-project` folder:
+This runs the game on one computer: the server, local admin page, two browser players and the read-only Rust audience window. Install Rust and Cargo first. From the `rust-project` folder:
 
 1. In the first terminal, start the server and leave it running. `--seconds 30` gives short rounds for testing (default 90):
 
    ```sh
    cd split-canvas
+   rustup target add wasm32-unknown-unknown # once
+   cargo build --lib --release --target wasm32-unknown-unknown
    cargo run --bin server -- --seconds 30
    ```
 
@@ -86,20 +90,20 @@ This runs the real game on one computer: the server with its presenter console, 
 
 3. Open `http://127.0.0.1:8080/` in two browser tabs and join with two names. Each tab is its own session.
 
-4. In the server terminal, type `status` to see session numbers, then `assign 1 left`, `assign 2 right` and `start`. The audience window also joins as a session; leave it unassigned.
+4. Open `http://localhost:8081/` on the host, enter the admin token printed in the server terminal, assign the two players to left and right, and start the round. The audience display is marked read-only and cannot be assigned. The terminal console remains available as an alternative; type `help` for its commands.
 
-5. Draw in each tab. Each player sees only their own half and the prompt; the audience window sees both halves and no prompt. Reload a tab mid-round: it reconnects to the same slot and restores its half. When time runs out, both tabs and the audience window show the full canvas and the prompt. Type `reset` to return to the lobby; press Ctrl+C to stop the server.
+5. Draw in each tab. Each player sees only their own half and the prompt; the audience window sees both halves and no prompt. Reload a tab mid-round: it reconnects to the same slot and restores its half. When time runs out, both tabs and the audience window show the full canvas and the prompt. Use Reset in the admin page to return to the lobby; press Ctrl+C in the server terminal to stop it. Rebuild the WebAssembly module after rasterizer or palette changes.
 
 Keep it on localhost until the Phase 10 tunnel test. A successful local run does not verify cross-laptop networking, casting or the tunnel.
 
 ## 2. Bootstrap and shared types
 
 - [x] **Done** — The prototype has a shared protocol library and integration-test structure, alongside the server, audience binary and browser assets.
-- [x] **Done** — Define versioned messages for join, session resumption, round state, stroke submission/acceptance, replay completion, round end and errors. Accepted strokes carry round ID, half, global sequence and per-client command ID. Server-side deduplication remains for later phases.
-- [x] **Done** — Specify and implement protocol parsing and stroke validation for bounded payloads, integer coordinates, color/width, assigned half, round and deadline using trusted server context. The prototype relay does not yet invoke it.
+- [x] **Done** — Define versioned messages for join, session resumption, round state, stroke submission/acceptance, replay completion, round end and errors. Accepted strokes carry round ID, half, global sequence and per-client command ID; the game rejects duplicate command IDs.
+- [x] **Done** — Implement protocol parsing and stroke validation for bounded payloads, integer coordinates, color/width, assigned half, round and deadline using trusted server context; the real server invokes these checks.
 - [x] **Done** — Round-trip and invalid-input tests cover the shared types; audience round-state messages contain no prompt. Recipient-specific delivery is integrated and tested in Phases 5–6.
 
-**Acceptance met:** the project builds and protocol tests cover valid and malformed messages. Network enforcement is a later milestone.
+**Acceptance met:** the project builds and protocol tests cover valid and malformed messages. Network enforcement is integrated in Phase 6.
 
 ## 3. Build the deterministic rasterizer
 
@@ -121,11 +125,11 @@ Keep it on localhost until the Phase 10 tunnel test. A successful local run does
 ## 5. Integrate the authoritative server
 
 - [x] **Done** — `src/game.rs` puts `Round` behind one Tokio task that owns it. Client messages and presenter actions (assign, remove, start, reset) arrive as commands through a `Handle`. The loop reads Tokio's monotonic clock and sleeps until the round deadline, so a round ends even with no traffic; an elapsed deadline is handled before any queued command. Prompts come from a presenter-provided list, used in order.
-- [x] **Done** — The loop owns the safe reference `Framebuffer`, applies each accepted stroke in sequence order, and clears it on start and reset. `Handle::framebuffer` returns a copy for trusted local code only, since it holds both halves. Reset aborts without revealing the prompt or strokes.
+- [x] **Done** — The loop maintains the framebuffer, applies each accepted stroke in sequence order, and clears it on start and reset. The original safe framebuffer was replaced by the Phase 7 parallel renderer. `Handle::framebuffer` returns a copy for trusted local code only, since it holds both halves. Reset aborts without revealing the prompt or strokes.
 - [x] **Done** — Session IDs and connection generations are issued only by the loop, inside a `ConnectionId` callers cannot construct. Each connection has one bounded outbound queue that receives its messages in order, replays included. Messages from a replaced connection are ignored; duplicate command IDs, late strokes and `join`/`resume` on an open connection get an `Error`. A full or closed queue disconnects that connection instead of skipping messages; a player's slot stays reserved.
 - [x] **Done** — `tests/game.rs` runs 9 tests on a paused clock with internal connections: a full private-then-revealed round, the deadline firing with no traffic, a stroke queued before but processed at the deadline, reset races and timer cancellation, start requirements, stale connections and duplicates, removal, slow-client disconnection and config/name validation. Server pixels match a client-side replay of the accepted strokes. Disabling the timer makes the no-traffic test fail.
 
-**Acceptance met:** a complete round runs through one authoritative event loop in tests, with the deadline enforced, the safe framebuffer maintained and ordered, role-filtered output. The server binary is still the dot prototype until Phase 6 connects real clients.
+**Acceptance met:** a complete round runs through one authoritative event loop in tests, with the deadline enforced and ordered, role-filtered output. Phase 6 connects the real server to clients; Phase 7 replaces the initial safe server framebuffer with the parallel renderer.
 
 Notes for Phase 6: call `Handle::resume` only after checking a session token. `MAX_SESSIONS` (32) counts disconnected lobby sessions too, so a public URL needs a way to evict abandoned unassigned sessions. Each outbound queue holds a full replay (`max_strokes` plus framing), so the stroke cap and the per-session rate limit must stay in step.
 
@@ -134,9 +138,9 @@ Notes for Phase 6: call `Handle::resume` only after checking a session token. `M
 - [x] **Done** — `join` returns a 256-bit session token (`Joined { token }`), kept in the browser's `sessionStorage`, never in a URL or log. A reload or dropped connection resumes the same session. Resuming a live session replaces the old connection (`Error("replaced")`). Removal forgets the token. A full lobby (32 sessions) evicts the oldest disconnected, unassigned session.
 - [x] **Done** — Reconnect is one event-loop operation: round state, prompt (players only, during drawing), `ReplayStart`, the authorized history, `ReplayComplete`, then live updates on the same queue. A client whose queue fills is disconnected, keeps its slot and resumes with a fresh replay.
 - [x] **Done** — Each connection is one ordered stream. Strokes are sent at most once and drawn only when accepted; duplicate command IDs are rejected. Players see gaps in sequence numbers (the other half), which is expected.
-- [x] **Done** — `tests/net.rs` (4 tests, real sockets): reconnect while the other player draws, with no gaps, duplicates or leaks; reveal and post-round reconnect; late audience catch-up; token errors closing the socket; malformed, oversized and flooding input.
+- [x] **Done** — `tests/net.rs` uses real sockets for reconnect while the other player draws, reveal and post-round reconnect, audience catch-up, token errors, malformed or oversized input, flooding, audience-role assignment and a delayed reader.
 
-Limits on the game listener: 16 KiB messages, 120 messages/s per connection after a 120-message burst, `join` or `resume` within 10 s. Presenter commands are typed into the server's terminal until Phase 8. A player's canvas is their own half (512 × 768) until the round ends, then the combined picture. Both clients are minimal until Phase 8.
+Limits on the game listener: 16 KiB messages, 120 messages/s per connection after a 120-message burst, `join` or `resume` within 10 s. Presenters can use the local admin page or terminal. A player's canvas is their own half (512 × 768) until the round ends, then the combined picture.
 
 **Acceptance met:** the reconnect race is tested over real connections, with no gaps, duplicates or premature cross-player disclosure, and a post-round reconnect restores both halves.
 
@@ -152,11 +156,11 @@ Limits on the game listener: 16 KiB messages, 120 messages/s per connection afte
 
 ## 8. Player, audience and admin interfaces
 
-- [ ] **Not Started** — Implement the local admin interface and security checks described in the Local admin interface section above; connect it to the authoritative event loop.
+- [x] **Done** — Implemented the local admin interface, token and Host/Origin checks, and authoritative event-loop controls. Actual tunnel isolation remains for Phase 10.
 
-- [ ] **In Progress** — Extend the prototype browser dot input into the player UI: show only the assigned half and prompt during the round, then show the complete canvas once the server ends the round. Include a basic brush/palette, timer, connection status and a clear ended state. Convert input to bounded segments; apply accepted events in server order rather than silently treating unconfirmed local input as authoritative.
-- [ ] **In Progress** — Extend the read-only native Rust audience prototype into the audience UI: show both halves, timer and connection status; hide the prompt until round end. Apply the same rasterizer and ordered events, support replay on reconnect, and provide no drawing input.
-- [ ] **Not Started** — Exercise multiple strokes, slow connections, disconnect/reconnect and window resizing; confirm UI updates do not block networking and that replay preserves the correct half and sequence.
+- [x] **Done** — The player UI shows the assigned half and prompt, then the complete canvas at round end. It includes an expanded color palette, eraser, seam indicator, timer, connection status, ended state and viewport-fitting layout; it sends bounded segments and renders accepted events in server order. The fitted layout was checked at a simulated phone size; real phone touch behavior remains for Phase 10.
+- [x] **Done** — The read-only native audience shows both halves, timer and connection status, hides the prompt until round end, and uses the shared rasterizer and ordered reconnect replay. The user confirmed the audience in the local three-window round.
+- [ ] **In Progress** — Multiple strokes, reconnect, replay and resizing have been exercised; delayed-reader and stalled-client tests pass. Actual network throttling and UI responsiveness under it remain to be checked.
 
 Implementation update: the private admin listener, token and Origin/Host checks, player brush controls and timers, and audience shared-rasterizer rendering are implemented. Automated admin security and existing network lifecycle tests cover the server paths. The user manually verified resizing, reconnect and a complete round with both players and the native audience, including private views, prompt secrecy, reveal and admin reset. Actual network throttling remains to be checked. The player now uses the shared WebAssembly rasterizer.
 
@@ -176,6 +180,6 @@ Implementation update: the private admin listener, token and Origin/Host checks,
 - [ ] **Not Started** — Verify the final game on the teammate's macOS laptop, including browser pointer input and the audience client where applicable; record versions and results.
 - [ ] **Not Started** — Test the Cloudflare tunnel and chosen fallback with the actual three laptops, networks and classroom display. Verify executable compatibility and connection setup; then exercise connection loss, token-based rejoin, drawing by the other player during absence, seam clipping, deadline, prompt reveal and full-canvas reveal on both players' screens.
 - [ ] **Not Started** — Compare audience halves with the corresponding player views and compare live pixels against a replay from accepted logs. Record known limitations, including in-memory recovery and any chosen retry/deduplication semantics.
-- [ ] **Not Started** — Write README setup/run instructions and a timed demo script: launch server, tunnel, audience and local admin; have both players join; start the round from admin; demonstrate drawing, reconnect and reveal. Include the connectivity fallback and a concise safety explanation. Rehearse and record unresolved issues.
+- [ ] **In Progress** — The README has local setup/run instructions. Add a timed demo script covering server, tunnel, audience and local admin; both players joining; drawing, reconnect and reveal. Include the connectivity fallback and a concise safety explanation. Rehearse and record unresolved issues.
 
 **Acceptance:** a clean checkout can be built and demonstrated using the documented steps, and the proposal's demo checks pass.

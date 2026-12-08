@@ -32,7 +32,7 @@
   // Per-tab storage: survives a reload or dropped connection, and two tabs stay
   // separate sessions. The token never goes in a URL.
   const TOKEN_KEY = 'split-canvas-token';
-  const COLORS = { black: '#000', red: '#f00', blue: '#00f', green: '#008000', white: '#fff' };
+  const COLORS = { black: 0, red: 1, blue: 2, green: 3, white: 4 };
   const $ = id => document.getElementById(id);
   const canvas = $('canvas'), ctx = canvas.getContext('2d');
   // Every accepted stroke is drawn into this full-size offscreen picture; the
@@ -40,13 +40,17 @@
   const world = document.createElement('canvas');
   world.width = WIDTH; world.height = HEIGHT;
   const wctx = world.getContext('2d');
+  let raster = null;
 
   let socket = null, retryDelay = 500, stopped = false;
   let roundId = 0, phase = 'lobby', half = null, nextCommand = 1;
   let deadline = 0;
   setInterval(() => { $('timer').textContent = phase === 'drawing' && deadline ? `Time remaining: ${Math.ceil(Math.max(0, deadline - performance.now()) / 1000)}s` : ''; }, 250);
 
-  function clear() { wctx.fillStyle = '#fff'; wctx.fillRect(0, 0, WIDTH, HEIGHT); scheduleRender(); }
+  function clear() {
+    if (!raster.canvas_init(WIDTH, HEIGHT)) throw new Error('Framebuffer allocation failed');
+    scheduleRender();
+  }
 
   // An assigned player sees only their own half, as their whole canvas, until
   // the round ends; then, and for anyone unassigned, the combined picture.
@@ -60,6 +64,8 @@
     requestAnimationFrame(() => { renderPending = false; render(); });
   }
   function render() {
+    const pixels = new Uint8ClampedArray(raster.memory.buffer, raster.canvas_pixels(), WIDTH * HEIGHT * 4);
+    wctx.putImageData(new ImageData(new Uint8ClampedArray(pixels), WIDTH, HEIGHT), 0, 0);
     const [x, width] = showsHalf() ? [offset(), SPLIT] : [0, WIDTH];
     if (canvas.width !== width) { canvas.width = width; fit(); }
     ctx.drawImage(world, x, 0, width, HEIGHT, 0, 0, width, HEIGHT);
@@ -72,21 +78,11 @@
   }
   window.addEventListener('resize', fit);
 
-  // Canvas 2D approximation of the reference rasterizer (Phase 9 replaces it
-  // with the WebAssembly one). Integer coordinates are pixel centers.
   function drawStroke(author, stroke) {
-    wctx.save();
-    wctx.beginPath();
-    wctx.rect(author === 'left' ? 0 : SPLIT, 0, SPLIT, HEIGHT);
-    wctx.clip();
-    wctx.strokeStyle = COLORS[stroke.color] || '#000';
-    wctx.lineWidth = stroke.width;
-    wctx.lineCap = 'round';
-    wctx.beginPath();
-    wctx.moveTo(stroke.start.x + 0.5, stroke.start.y + 0.5);
-    wctx.lineTo(stroke.end.x + 0.5, stroke.end.y + 0.5);
-    wctx.stroke();
-    wctx.restore();
+    const ok = raster.canvas_stroke(author === 'left' ? 0 : 1,
+      stroke.start.x, stroke.start.y, stroke.end.x, stroke.end.y,
+      stroke.width, COLORS[stroke.color]);
+    if (!ok) throw new Error('Invalid accepted stroke');
     scheduleRender();
   }
 
@@ -238,9 +234,19 @@
   canvas.addEventListener('pointerup', finish);
   canvas.addEventListener('pointercancel', () => { last = null; });
 
-  clear();
-  fit();
-  resume();
+  async function start() {
+    try {
+      const response = await fetch('/raster.wasm');
+      if (!response.ok) throw new Error(await response.text());
+      const result = await WebAssembly.instantiate(await response.arrayBuffer());
+      raster = result.instance.exports;
+      clear(); fit(); resume();
+    } catch (error) {
+      $('status').textContent = 'Unable to load the drawing canvas';
+      $('error').textContent = error.message;
+    }
+  }
+  start();
   </script>
 </body>
 </html>

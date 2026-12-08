@@ -112,9 +112,10 @@ async fn main() {
 }
 
 async fn raster_wasm() -> impl IntoResponse {
-    match tokio::fs::read(
-        "target/wasm32-unknown-unknown/release/split_canvas_phase1_prototype.wasm",
-    )
+    match tokio::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/target/wasm32-unknown-unknown/release/split_canvas_phase1_prototype.wasm"
+    ))
     .await
     {
         Ok(bytes) => (

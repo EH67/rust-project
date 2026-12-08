@@ -7,6 +7,8 @@ A two-player drawing game. Each player draws one half of a canvas from a secret 
 From this folder:
 
 ```sh
+rustup target add wasm32-unknown-unknown # once
+cargo build --lib --release --target wasm32-unknown-unknown # rebuild after rasterizer changes
 cargo run --bin server -- --seconds 30   # game server + presenter console
 cargo run --bin client                   # read-only audience window (second terminal)
 ```
@@ -31,6 +33,7 @@ Both listeners bind only to 127.0.0.1. Do not expose the admin listener through 
 
 ```sh
 cargo test                   # all tests; tests/net.rs uses real sockets
+cargo test --test wasm_pixels -- --ignored # requires Node.js and the WASM build above
 cargo clippy --all-targets
 cargo fmt --check
 cargo +nightly miri test --test split_framebuffer   # needs: rustup +nightly component add miri
@@ -39,4 +42,4 @@ cargo run --release --example bench_render         # safe vs parallel renderer t
 
 ## Rasterizer demonstration
 
-Install the WebAssembly target once with `rustup target add wasm32-unknown-unknown`, then run `cargo build --lib --release --target wasm32-unknown-unknown`, start the server and open `http://127.0.0.1:8080/raster`. That page draws locally with the Rust framebuffer compiled to WebAssembly; it is not connected to the game. Rebuild the module after rasterizer changes.
+The player page and the separate local `/raster` demonstration use the Rust framebuffer compiled to WebAssembly. The server reads the module from this crate's `target/wasm32-unknown-unknown/release` directory, independent of the server's working directory. Rebuild the module after rasterizer changes. If the module is unavailable, the player page displays an error and does not join the game.

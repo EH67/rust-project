@@ -178,6 +178,55 @@ async fn audience_role_survives_resume_and_cannot_be_assigned() {
 }
 
 #[tokio::test]
+async fn delayed_reader_receives_ordered_strokes_and_can_reconnect() {
+    let (handle, url) = server(Duration::from_secs(30)).await;
+    let (mut left, _) = Client::join(&url, "Slow test left").await;
+    let (mut right, _) = Client::join(&url, "Slow test right").await;
+    let mut audience = Client::open(&url).await;
+    audience.send(ClientMessage::JoinAudience).await;
+    let token = match audience.recv().await {
+        Some(ServerMessage::Joined { token }) => token,
+        other => panic!("expected audience token, got {other:?}"),
+    };
+    assign(&handle, "Slow test left", Half::Left).await;
+    assign(&handle, "Slow test right", Half::Right).await;
+    handle.start().await.unwrap();
+    left.until(|m| matches!(m, ServerMessage::Prompt { .. }))
+        .await;
+    right
+        .until(|m| matches!(m, ServerMessage::Prompt { .. }))
+        .await;
+    // Leave the audience socket unread while both players send accepted strokes.
+    for i in 0..10 {
+        left.draw(i + 1, 20 + i as u32 * 10).await;
+        right.draw(i + 1, 600 + i as u32 * 10).await;
+    }
+    left.until(|m| matches!(m, ServerMessage::StrokeAccepted { command_id: 10, .. }))
+        .await;
+    right
+        .until(|m| matches!(m, ServerMessage::StrokeAccepted { command_id: 10, .. }))
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let messages = audience
+        .until(|m| matches!(m, ServerMessage::StrokeAccepted { sequence: 20, .. }))
+        .await;
+    assert_eq!(
+        accepted(&messages).iter().map(|s| s.0).collect::<Vec<_>>(),
+        (1..=20).collect::<Vec<_>>()
+    );
+    assert!(!reveals_prompt(&messages));
+    assert_eq!(replay(&messages), handle.framebuffer().await.unwrap());
+    audience.ws.close(None).await.unwrap();
+    let mut resumed = Client::resume(&url, &token).await;
+    let replayed = resumed
+        .until(|m| matches!(m, ServerMessage::ReplayComplete { .. }))
+        .await;
+    assert_eq!(accepted(&replayed).len(), 20);
+    assert_eq!(replay(&replayed), handle.framebuffer().await.unwrap());
+    assert!(!reveals_prompt(&replayed));
+}
+
+#[tokio::test]
 async fn reconnect_during_live_drawing_keeps_order_and_privacy() {
     let (handle, url) = server(Duration::from_secs(4)).await;
     let (mut ana, ana_token) = Client::join(&url, "Ana").await;

@@ -44,6 +44,12 @@ async fn full_frames_match_for_live_and_replayed_strokes() {
         (Half::Left, stroke(0, 767, 200, 650, 7, Color::Green)),
         (Half::Right, stroke(1023, 767, 700, 400, 8, Color::Black)),
         (Half::Left, stroke(511, 50, 511, 50, 5, Color::White)),
+        (Half::Left, stroke(100, 100, 150, 130, 7, Color::Yellow)),
+        (Half::Right, stroke(800, 110, 820, 140, 9, Color::Orange)),
+        (Half::Left, stroke(200, 150, 220, 160, 5, Color::Pink)),
+        (Half::Right, stroke(600, 250, 630, 280, 8, Color::Purple)),
+        (Half::Left, stroke(300, 250, 310, 290, 4, Color::Brown)),
+        (Half::Right, stroke(900, 300, 950, 330, 6, Color::Teal)),
     ];
     let renderer = ParallelRenderer::new(WIDTH, HEIGHT).unwrap();
     let mut reference = Framebuffer::new(WIDTH, HEIGHT).unwrap();

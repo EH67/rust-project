@@ -5,34 +5,79 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Split Canvas</title>
   <style>
-    body { font-family: sans-serif; margin: 1rem; }
-    canvas { display: block; border: 1px solid #555; touch-action: none; }
-    .error { color: #b00020; min-height: 1.2em; }
+    :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, sans-serif; color: #202b3a; background: #f2f4f8; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
+    button, input { font: inherit; }
+    button:focus-visible, input:focus-visible { outline: 3px solid #6577d5; outline-offset: 3px; }
+    .app { max-width: 1120px; height: 100vh; height: 100dvh; min-height: 0; margin: auto; padding: 16px 24px; display: flex; flex-direction: column; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; flex: none; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .mark { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; width: 34px; height: 34px; padding: 5px; border-radius: 10px; background: #263652; }
+    .mark span:first-child { background: #b9c8ff; border-radius: 3px 0 0 3px; }.mark span:last-child { background: #f0c7ad; border-radius: 0 3px 3px 0; }
+    .brand h1 { font-size: 17px; letter-spacing: -.03em; margin: 0; }.brand small { display: block; color: #788398; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+    .identity { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; justify-content: flex-end; color: #68758a; font-size: 13px; }.identity p { margin: 0; }
+    #status { display: flex; gap: 7px; align-items: center; } #status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #e0a547; } #status[data-connected="true"]::before { background: #48a77d; }
+    .round { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 14px 20px; background: #fff; border: 1px solid #e5e9f0; border-radius: 18px; box-shadow: 0 4px 18px #25344a08; flex: none; } .round > div:first-child { min-width: 0; }
+    .eyebrow { margin: 0 0 6px; color: #7d899c; font-size: 11px; letter-spacing: .11em; font-weight: 750; text-transform: uppercase; }
+    #prompt { margin: 0; font-size: clamp(19px, 3vw, 27px); font-weight: 700; letter-spacing: -.035em; overflow-wrap: anywhere; max-height: 3.4em; overflow: auto; } #role { color: #748095; font-size: 13px; margin: 7px 0 0; }
+    #timer { color: #314b83; font-size: 24px; font-weight: 750; white-space: nowrap; font-variant-numeric: tabular-nums; } .round[data-phase="ended"] { border-color: #bce4d1; background: #f1fbf6; }
+    #join { margin: 20px 0 0; padding: 20px 24px; border: 1px solid #dfe5ee; border-radius: 16px; background: #fff; display: flex; gap: 12px; align-items: end; flex-wrap: wrap; } #join label { display: grid; gap: 7px; font-size: 13px; font-weight: 650; } #name { border: 1px solid #cad3e0; border-radius: 9px; padding: 10px 12px; min-width: 220px; } .join-button { background: #394f91; color: white; border: 0; border-radius: 9px; padding: 11px 18px; font-weight: 650; cursor: pointer; }
+    .error { color: #aa3145; font-size: 13px; margin: 10px 0 0; } .error:empty { display: none; }
+    .workspace { margin-top: 12px; background: #e8edf4; border: 1px solid #dfe5ed; border-radius: 20px; padding: 14px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .workspace-heading { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 10px; flex: none; } .side-title { display: flex; align-items: center; gap: 12px; } .side-title strong { display: block; font-size: 15px; } .side-title small { color: #78869a; font-size: 12px; }
+    .mini-canvas { display: flex; width: 46px; height: 30px; border: 1px solid #b9c5d5; border-radius: 5px; overflow: hidden; background: #fff; } .mini-canvas span { flex: 1; } .mini-canvas span + span { border-left: 1px dashed #c5ceda; } .mini-canvas[data-side="left"] span:first-child, .mini-canvas[data-side="right"] span:last-child { background: #aebef4; } .mini-canvas[data-side="both"] span { background: #ccebdc; }
+    .toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: #fff; border: 1px solid #e0e6ef; border-radius: 13px; padding: 9px 12px; margin-bottom: 10px; flex: none; } .tool-group { display: flex; align-items: center; gap: 9px; } .tool-label { color: #78859a; font-size: 11px; font-weight: 750; text-transform: uppercase; letter-spacing: .08em; margin-right: 3px; }
+    .swatch { width: 29px; height: 29px; border: 2px solid #fff; border-radius: 50%; background: var(--color); box-shadow: 0 0 0 1px #d0d7e0; cursor: pointer; } .swatch[aria-pressed="true"] { box-shadow: 0 0 0 3px #7084c9; } .swatch[data-color="white"] { box-shadow: 0 0 0 1px #aab5c5; } .swatch[data-color="white"][aria-pressed="true"] { box-shadow: 0 0 0 3px #7084c9; }
+    .eraser { display: grid; place-items: center; width: 38px; height: 36px; border: 1px solid #d9e0ea; color: #42516a; background: #f8fafc; border-radius: 8px; cursor: pointer; } .eraser svg { width: 20px; height: 20px; } .eraser[aria-pressed="true"] { border-color: #7084c9; background: #edf1ff; color: #344c91; }
+    #width { width: 110px; accent-color: #596faf; } .preview-wrap { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 8px; background: #f1f4f8; } #preview { width: 6px; height: 6px; border-radius: 50%; background: #111; } #width-value { color: #78859a; font-size: 12px; min-width: 32px; }
+    .canvas-wrap { display: flex; align-items: center; justify-content: center; flex: 1; min-height: 0; min-width: 0; overflow: hidden; } .canvas-frame { position: relative; flex: none; } canvas { display: block; background: #fff; border: 1px solid #d3dce7; border-radius: 3px; box-shadow: 0 9px 25px #27364d18; touch-action: none; }
+    .canvas-frame[data-seam="right"]::after, .canvas-frame[data-seam="left"]::after { content: ''; position: absolute; top: 1px; bottom: 1px; width: 0; border-left: 2px dashed #6a7fbe; pointer-events: none; } .canvas-frame[data-seam="right"]::after { right: 1px; } .canvas-frame[data-seam="left"]::after { left: 1px; }
+    .tool-group[aria-label="Brush colors"] { flex-wrap: wrap; }
+    @media (max-width: 600px) { .app { padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); } .topbar { align-items: flex-start; margin-bottom: 8px; } .identity { display: grid; gap: 4px; text-align: right; max-width: 52%; overflow-wrap: anywhere; } .round { padding: 10px 12px; } #role { font-size: 12px; margin-top: 3px; } #timer { font-size: 18px; } .workspace { padding: 8px; margin-top: 8px; } .workspace-heading { margin-bottom: 6px; } .toolbar { gap: 8px; padding: 7px 9px; margin-bottom: 7px; } .tool-group { gap: 6px; } .swatch { width: 27px; height: 27px; } #width { width: 80px; } #join { margin-top: 8px; padding: 10px 12px; } }
+    /* Extremely short viewports or zoomed-in text need scroll to keep controls usable. */
+    @media (max-height: 400px) { html, body { overflow: auto; } .app { height: auto; min-height: 480px; } .workspace { min-height: 250px; } }
     [hidden] { display: none !important; }
   </style>
 </head>
 <body>
-  <h1>Split Canvas</h1>
+  <main class="app">
+  <header class="topbar"><div class="brand"><div class="mark" aria-hidden="true"><span></span><span></span></div><div><h1>Split Canvas</h1><small>Draw together</small></div></div><div class="identity"><p id="player-name"></p><p id="status" role="status">Connecting…</p></div></header>
+  <section class="round" id="round-card" data-phase="lobby"><div><p class="eyebrow" id="phase-label">The prompt</p><p id="prompt">Waiting for the round</p><p id="role">Join to get started.</p></div><div id="timer" aria-label="Time remaining"></div></section>
   <form id="join" hidden>
     <label>Display name <input id="name" maxlength="40" required autocomplete="nickname"></label>
-    <button>Join</button>
+    <button class="join-button">Join the lobby</button>
   </form>
-  <p id="status">Connecting…</p>
-  <p id="player-name"></p>
-  <p id="role"></p>
-  <p id="timer"></p>
-  <p id="prompt"></p>
-  <p id="error" class="error"></p>
-  <label>Brush color <select id="color"><option>black</option><option>red</option><option>blue</option><option>green</option><option>white</option></select></label>
-  <label>Brush width <input id="width" type="range" min="1" max="32" value="6"></label>
-  <canvas id="canvas" width="1024" height="768"></canvas>
+  <p id="error" class="error" role="alert"></p>
+  <section class="workspace" aria-label="Drawing workspace">
+    <div class="workspace-heading"><div class="side-title"><div class="mini-canvas" id="mini-canvas" data-side="none" aria-hidden="true"><span></span><span></span></div><div><strong id="side-label">Your canvas</strong><small id="side-hint">Your assigned side will appear here</small></div></div></div>
+    <div class="toolbar" aria-label="Drawing tools">
+      <div class="tool-group" role="group" aria-label="Brush colors"><span class="tool-label">Color</span>
+        <button class="swatch" type="button" data-color="black" style="--color:#151922" aria-label="Black" title="Black" aria-pressed="true"></button>
+        <button class="swatch" type="button" data-color="red" style="--color:#ff0000" aria-label="Red" title="Red" aria-pressed="false"></button>
+        <button class="swatch" type="button" data-color="blue" style="--color:#0000ff" aria-label="Blue" title="Blue" aria-pressed="false"></button>
+        <button class="swatch" type="button" data-color="green" style="--color:#008000" aria-label="Green" title="Green" aria-pressed="false"></button>
+        <button class="swatch" type="button" data-color="white" style="--color:#fff" aria-label="White" title="White" aria-pressed="false"></button>
+        <button class="swatch" type="button" data-color="yellow" style="--color:#ffd200" aria-label="Yellow" title="Yellow" aria-pressed="false"></button>
+        <button class="swatch" type="button" data-color="orange" style="--color:#ff8000" aria-label="Orange" title="Orange" aria-pressed="false"></button>
+        <button class="swatch" type="button" data-color="pink" style="--color:#eb4897" aria-label="Pink" title="Pink" aria-pressed="false"></button>
+        <button class="swatch" type="button" data-color="purple" style="--color:#8b4dcd" aria-label="Purple" title="Purple" aria-pressed="false"></button>
+        <button class="swatch" type="button" data-color="brown" style="--color:#8b5330" aria-label="Brown" title="Brown" aria-pressed="false"></button>
+        <button class="swatch" type="button" data-color="teal" style="--color:#009696" aria-label="Teal" title="Teal" aria-pressed="false"></button>
+      </div>
+      <button id="eraser" class="eraser" type="button" aria-pressed="false" aria-label="Eraser" title="Eraser"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14.5 12.8 5.7a2.4 2.4 0 0 1 3.4 0l3.1 3.1a2.4 2.4 0 0 1 0 3.4l-7.1 7.1H8.8L4 14.5Z"/><path d="m9 9.5 6.5 6.5M12.2 19.3H21"/></svg></button>
+      <div class="tool-group"><label class="tool-label" for="width">Size</label><input id="width" type="range" min="1" max="32" value="6"><span id="width-value">6 px</span><span class="preview-wrap" aria-hidden="true"><span id="preview"></span></span></div>
+    </div>
+    <div class="canvas-wrap" id="canvas-wrap"><div class="canvas-frame" id="canvas-frame" data-seam="none"><canvas id="canvas" width="1024" height="768" aria-label="Drawing canvas"></canvas></div></div>
+  </section></main>
   <script>
   'use strict';
   const WIDTH = 1024, HEIGHT = 768, SPLIT = WIDTH / 2;
   // Per-tab storage: survives a reload or dropped connection, and two tabs stay
   // separate sessions. The token never goes in a URL.
   const TOKEN_KEY = 'split-canvas-token';
-  const COLORS = { black: 0, red: 1, blue: 2, green: 3, white: 4 };
+  const COLORS = { black: 0, red: 1, blue: 2, green: 3, white: 4, yellow: 5, orange: 6, pink: 7, purple: 8, brown: 9, teal: 10 };
+  const PREVIEW_COLORS = { black: '#151922', red: '#f00', blue: '#00f', green: '#008000', white: '#fff', yellow: '#ffd200', orange: '#ff8000', pink: '#eb4897', purple: '#8b4dcd', brown: '#8b5330', teal: '#009696' };
   const $ = id => document.getElementById(id);
   const canvas = $('canvas'), ctx = canvas.getContext('2d');
   // Every accepted stroke is drawn into this full-size offscreen picture; the
@@ -44,8 +89,25 @@
 
   let socket = null, retryDelay = 500, stopped = false;
   let roundId = 0, phase = 'lobby', half = null, nextCommand = 1;
+  let selectedColor = 'black', erasing = false;
+  const swatches = [...document.querySelectorAll('.swatch')];
+  function updateTools() {
+    for (const swatch of swatches) swatch.setAttribute('aria-pressed', String(!erasing && swatch.dataset.color === selectedColor));
+    $('eraser').setAttribute('aria-pressed', String(erasing));
+    const width = Number($('width').value);
+    $('width-value').textContent = `${width} px`;
+    $('preview').style.width = `${width}px`;
+    $('preview').style.height = `${width}px`;
+    $('preview').style.background = erasing ? '#fff' : PREVIEW_COLORS[selectedColor];
+    $('preview').style.boxShadow = erasing || selectedColor === 'white' ? '0 0 0 1px #aab5c5' : 'none';
+  }
+  for (const swatch of swatches) swatch.addEventListener('click', () => { selectedColor = swatch.dataset.color; erasing = false; updateTools(); });
+  $('eraser').addEventListener('click', () => { erasing = !erasing; updateTools(); });
+  $('width').addEventListener('input', updateTools);
+  updateTools();
+  function status(text, connected = false) { $('status').textContent = text; $('status').dataset.connected = String(connected); }
   let deadline = 0;
-  setInterval(() => { $('timer').textContent = phase === 'drawing' && deadline ? `Time remaining: ${Math.ceil(Math.max(0, deadline - performance.now()) / 1000)}s` : ''; }, 250);
+  setInterval(() => { $('timer').textContent = phase === 'drawing' && deadline ? `${Math.ceil(Math.max(0, deadline - performance.now()) / 1000)}s` : ''; }, 250);
 
   function clear() {
     if (!raster.canvas_init(WIDTH, HEIGHT)) throw new Error('Framebuffer allocation failed');
@@ -72,11 +134,13 @@
   }
   // Scale the canvas to the window, keeping its aspect ratio.
   function fit() {
-    const scale = Math.min(document.body.clientWidth / canvas.width, window.innerHeight * 0.75 / canvas.height);
-    canvas.style.width = `${Math.floor(canvas.width * scale)}px`;
-    canvas.style.height = `${Math.floor(canvas.height * scale)}px`;
+    const area = $('canvas-wrap');
+    const scale = Math.min(area.clientWidth / canvas.width, area.clientHeight / canvas.height, 1);
+    canvas.style.width = `${Math.max(1, Math.floor(canvas.width * scale))}px`;
+    canvas.style.height = `${Math.max(1, Math.floor(canvas.height * scale))}px`;
   }
   window.addEventListener('resize', fit);
+  new ResizeObserver(fit).observe($('canvas-wrap'));
 
   function drawStroke(author, stroke) {
     const ok = raster.canvas_stroke(author === 'left' ? 0 : 1,
@@ -92,6 +156,14 @@
       : `Your canvas is the ${half} half of the shared picture.`;
     const what = { lobby: 'Waiting in the lobby for the presenter.', drawing: 'Round in progress.', ended: 'Round over.' }[phase];
     $('role').textContent = `${what} ${where}`;
+    $('round-card').dataset.phase = phase;
+    $('phase-label').textContent = phase === 'ended' ? 'Round complete' : phase === 'drawing' ? 'Your prompt' : 'In the lobby';
+    $('mini-canvas').dataset.side = phase === 'ended' ? 'both' : (half || 'none');
+    $('canvas-frame').dataset.seam = phase !== 'ended' && half ? (half === 'left' ? 'right' : 'left') : 'none';
+    $('side-label').textContent = phase === 'ended' ? 'The full picture' : half ? `Your side: ${half.toUpperCase()}` : 'Your canvas';
+    $('side-hint').textContent = phase === 'ended' ? 'Both halves, together' : half ? 'The dashed edge joins the other half' : 'Your assigned side will appear here';
+    if (phase === 'lobby') $('prompt').textContent = 'Waiting for the round';
+    if (phase !== 'drawing') $('timer').textContent = '';
     scheduleRender();
   }
 
@@ -102,7 +174,8 @@
       $('error').textContent = code === 'removed' ? 'The presenter removed you. Join again to return to the lobby.' : '';
     } else if (code === 'replaced') {
       stopped = true;
-      $('status').textContent = 'This session was opened in another tab or window. Close this one.';
+      status('Session opened elsewhere');
+      $('error').textContent = 'This session was opened in another tab or window. Close this one.';
     } else {
       $('error').textContent = `Server: ${code}`;
     }
@@ -117,12 +190,12 @@
         $('player-name').textContent = `Playing as: ${m.name}`;
         break;
       case 'round_state':
-        if (m.phase === 'lobby' || m.round_id !== roundId) { clear(); $('prompt').textContent = ''; }
+        if (m.phase === 'lobby' || m.round_id !== roundId) { clear(); $('prompt').textContent = m.phase === 'lobby' ? 'Waiting for the round' : 'Getting your prompt…'; }
         roundId = m.round_id; phase = m.phase; half = m.half;
         showRole();
         break;
       case 'prompt':
-        $('prompt').textContent = `Draw: ${m.text}`;
+        $('prompt').textContent = m.text;
         break;
       case 'timer':
         if (m.round_id === roundId) deadline = performance.now() + m.remaining_ms;
@@ -137,7 +210,7 @@
         break;
       case 'round_ended':
         phase = 'ended';
-        $('prompt').textContent = `The prompt was: ${m.prompt}`;
+        $('prompt').textContent = m.prompt;
         showRole();
         break;
       case 'error':
@@ -149,10 +222,10 @@
   function connect(hello) {
     const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
     socket = ws;
-    $('status').textContent = 'Connecting…';
+    status('Connecting…');
     ws.onopen = () => {
       retryDelay = 500;
-      $('status').textContent = 'Connected';
+      status('Connected', true);
       ws.send(JSON.stringify({ version: 1, message: hello }));
     };
     ws.onmessage = event => {
@@ -165,7 +238,7 @@
       socket = null;
       if (stopped) return;
       if (!sessionStorage.getItem(TOKEN_KEY)) { showJoin(); return; }
-      $('status').textContent = 'Disconnected; reconnecting…';
+      status('Reconnecting…');
       setTimeout(resume, retryDelay);
       retryDelay = Math.min(retryDelay * 2, 5000);
     };
@@ -177,7 +250,7 @@
   }
 
   function showJoin() {
-    $('status').textContent = 'Not joined';
+    status('Not joined');
     $('join').hidden = false;
     $('name').focus();
   }
@@ -207,7 +280,7 @@
   function sendSegment(start, end) {
     socket.send(JSON.stringify({ version: 1, message: {
       type: 'submit_stroke', round_id: roundId, command_id: nextCommand++,
-      stroke: { start, end, color: $('color').value, width: Number($('width').value) },
+      stroke: { start, end, color: erasing ? 'white' : selectedColor, width: Number($('width').value) },
     } }));
     lastSent = performance.now();
   }
@@ -242,7 +315,7 @@
       raster = result.instance.exports;
       clear(); fit(); resume();
     } catch (error) {
-      $('status').textContent = 'Unable to load the drawing canvas';
+      status('Canvas unavailable');
       $('error').textContent = error.message;
     }
   }

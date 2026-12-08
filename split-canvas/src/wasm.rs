@@ -52,6 +52,12 @@ pub extern "C" fn canvas_stroke(
         2 => Color::Blue,
         3 => Color::Green,
         4 => Color::White,
+        5 => Color::Yellow,
+        6 => Color::Orange,
+        7 => Color::Pink,
+        8 => Color::Purple,
+        9 => Color::Brown,
+        10 => Color::Teal,
         _ => return 0,
     };
     let Ok(width) = u8::try_from(width) else {

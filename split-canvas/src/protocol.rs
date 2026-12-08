@@ -21,6 +21,12 @@ pub enum Color {
     Blue,
     Green,
     White,
+    Yellow,
+    Orange,
+    Pink,
+    Purple,
+    Brown,
+    Teal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

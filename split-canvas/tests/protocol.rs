@@ -45,6 +45,32 @@ fn client_and_server_round_trip() {
 }
 
 #[test]
+fn expanded_palette_round_trips_through_stroke_messages() {
+    for color in [
+        Color::Yellow,
+        Color::Orange,
+        Color::Pink,
+        Color::Purple,
+        Color::Brown,
+        Color::Teal,
+    ] {
+        let mut colored = stroke();
+        colored.color = color;
+        let message = ClientMessage::SubmitStroke {
+            round_id: 7,
+            command_id: 9,
+            stroke: colored,
+        };
+        let encoded = serde_json::to_vec(&Envelope {
+            version: VERSION,
+            message: message.clone(),
+        })
+        .unwrap();
+        assert_eq!(parse_client(&encoded).unwrap(), message);
+    }
+}
+
+#[test]
 fn rejects_malformed_or_oversized_input() {
     for input in [
         r#"{"version":2,"message":{"type":"join","name":"a"}}"#,

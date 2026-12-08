@@ -6,7 +6,7 @@ const fs = require('node:fs');
   const { instance } = await WebAssembly.instantiate(bytes);
   const w = instance.exports;
   if (!w.canvas_init(1024, 768)) throw Error('canvas allocation failed');
-  const colors = { black: 0, red: 1, blue: 2, green: 3, white: 4 };
+  const colors = { black: 0, red: 1, blue: 2, green: 3, white: 4, yellow: 5, orange: 6, pink: 7, purple: 8, brown: 9, teal: 10 };
   for (const [half, s] of log) {
     if (!w.canvas_stroke(half === 'left' ? 0 : 1, s.start.x, s.start.y, s.end.x, s.end.y, s.width, colors[s.color])) throw Error('stroke rejected');
   }

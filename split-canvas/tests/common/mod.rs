@@ -68,12 +68,18 @@ impl Lcg {
     }
 }
 
-const COLORS: [Color; 5] = [
+const COLORS: [Color; 11] = [
     Color::Black,
     Color::Red,
     Color::Blue,
     Color::Green,
     Color::White,
+    Color::Yellow,
+    Color::Orange,
+    Color::Pink,
+    Color::Purple,
+    Color::Brown,
+    Color::Teal,
 ];
 
 /// A stroke with both endpoints in `half`, biased toward the seam so thick
@@ -98,7 +104,7 @@ pub fn stroke(rng: &mut Lcg, width: u32, height: u32, half: Half) -> Stroke {
             x: x1,
             y: rng.next(height),
         },
-        color: COLORS[rng.next(5) as usize],
+        color: COLORS[rng.next(COLORS.len() as u32) as usize],
         width: 1 + rng.next(12) as u8,
     }
 }

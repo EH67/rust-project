@@ -77,6 +77,12 @@ pub fn rgba(color: Color) -> [u8; 4] {
         Color::Blue => [0, 0, 255, 255],
         Color::Green => [0, 128, 0, 255],
         Color::White => [255, 255, 255, 255],
+        Color::Yellow => [255, 210, 0, 255],
+        Color::Orange => [255, 128, 0, 255],
+        Color::Pink => [235, 72, 151, 255],
+        Color::Purple => [139, 77, 205, 255],
+        Color::Brown => [139, 83, 48, 255],
+        Color::Teal => [0, 150, 150, 255],
     }
 }
 

@@ -6,6 +6,7 @@ use axum::{
     routing::get,
 };
 use split_canvas_phase1_prototype::{
+    admin,
     game::{self, Config, Handle, Status},
     net,
     protocol::Half,
@@ -86,6 +87,24 @@ async fn main() {
             eprintln!("cannot listen on {address}: {e}");
             std::process::exit(1);
         });
+    let admin_port = 8081;
+    let admin_address = format!("127.0.0.1:{admin_port}");
+    let admin_listener = tokio::net::TcpListener::bind(&admin_address)
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("cannot listen on {admin_address}: {e}");
+            std::process::exit(1)
+        });
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret).expect("secure random source");
+    let token: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+    println!("Admin page: http://localhost:{admin_port}/\nAdmin token: {token}");
+    let admin_app = admin::router(handle.clone(), token, admin_port);
+    tokio::spawn(async move {
+        axum::serve(admin_listener, admin_app)
+            .await
+            .expect("admin serve");
+    });
     println!("Game server: http://{address}/  ({seconds}-second rounds)");
     println!("Type `help` for presenter commands.");
     tokio::spawn(console(handle));

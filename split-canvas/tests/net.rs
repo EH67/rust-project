@@ -138,6 +138,46 @@ async fn assign(handle: &Handle, name: &str, half: Half) {
 }
 
 #[tokio::test]
+async fn audience_role_survives_resume_and_cannot_be_assigned() {
+    let (handle, url) = server(Duration::from_secs(30)).await;
+    let mut audience = Client::open(&url).await;
+    audience.send(ClientMessage::JoinAudience).await;
+    let token = match audience.recv().await {
+        Some(ServerMessage::Joined { token }) => token,
+        other => panic!("expected token, got {other:?}"),
+    };
+    let status = handle.status().await.unwrap();
+    let session = status.sessions.iter().find(|s| s.audience).unwrap().session;
+    assert_eq!(
+        handle.assign(session, Half::Left).await,
+        Err("audience cannot be assigned")
+    );
+    audience.ws.close(None).await.unwrap();
+    let mut resumed = Client::resume(&url, &token).await;
+    let messages = resumed
+        .until(|m| matches!(m, ServerMessage::RoundState { .. }))
+        .await;
+    assert!(messages
+        .iter()
+        .any(|m| matches!(m, ServerMessage::Identity { name } if name == "Audience display")));
+    assert_eq!(
+        handle.assign(session, Half::Right).await,
+        Err("audience cannot be assigned")
+    );
+    let (_, player_token) = Client::join(&url, "Audience display").await;
+    let player = handle
+        .status()
+        .await
+        .unwrap()
+        .sessions
+        .into_iter()
+        .find(|s| !s.audience)
+        .unwrap();
+    handle.assign(player.session, Half::Left).await.unwrap();
+    assert!(!player_token.is_empty());
+}
+
+#[tokio::test]
 async fn reconnect_during_live_drawing_keeps_order_and_privacy() {
     let (handle, url) = server(Duration::from_secs(4)).await;
     let (mut ana, ana_token) = Client::join(&url, "Ana").await;

@@ -158,6 +158,8 @@ Limits on the game listener: 16 KiB messages, 120 messages/s per connection afte
 - [ ] **In Progress** — Extend the read-only native Rust audience prototype into the audience UI: show both halves, timer and connection status; hide the prompt until round end. Apply the same rasterizer and ordered events, support replay on reconnect, and provide no drawing input.
 - [ ] **Not Started** — Exercise multiple strokes, slow connections, disconnect/reconnect and window resizing; confirm UI updates do not block networking and that replay preserves the correct half and sequence.
 
+Implementation update: the private admin listener, token and Origin/Host checks, player brush controls and timers, and audience shared-rasterizer rendering are implemented. Automated admin security and existing network lifecycle tests cover the server paths. The three-window UI and resizing/slow-connection exercise is still required before marking Phase 8 complete. Player pixels still use the browser approximation until Phase 9.
+
 **Acceptance:** three windows on the intended machines display the correct authorized views and the audience reveals the prompt only after the server ends the round.
 
 ## 9. Integrated pixel and game verification

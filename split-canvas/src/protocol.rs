@@ -53,6 +53,7 @@ pub enum ClientMessage {
     Join {
         name: String,
     },
+    JoinAudience,
     Resume {
         token: String,
     },
@@ -69,6 +70,9 @@ pub enum ServerMessage {
     Joined {
         token: String,
     },
+    Identity {
+        name: String,
+    },
     RoundState {
         round_id: u64,
         phase: Phase,
@@ -77,6 +81,10 @@ pub enum ServerMessage {
     Prompt {
         round_id: u64,
         text: String,
+    },
+    Timer {
+        round_id: u64,
+        remaining_ms: u64,
     },
     StrokeAccepted {
         round_id: u64,

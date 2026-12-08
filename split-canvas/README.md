@@ -11,9 +11,9 @@ cargo run --bin server -- --seconds 30   # game server + presenter console
 cargo run --bin client                   # read-only audience window (second terminal)
 ```
 
-Open `http://127.0.0.1:8080/` in two browser tabs and join. In the server terminal type `status`, `assign 1 left`, `assign 2 right`, then `start`; `help` lists the commands. Server options: `--port N` (still localhost only), `--seconds N` (default 90) and `--prompts FILE` (one prompt per line, used in order). The audience window takes an optional WebSocket URL, such as `ws://127.0.0.1:8090/ws`.
+Open `http://127.0.0.1:8080/` in two browser tabs and join. Open `http://localhost:8081/` (or `http://127.0.0.1:8081/`) on the host, enter the admin token printed in the server terminal, assign the players and start. Keep the token private. The presenter console remains available; `help` lists its commands. Server options: `--port N` (still localhost only), `--seconds N` (default 90) and `--prompts FILE` (one prompt per line, used in order). The audience window takes an optional WebSocket URL, such as `ws://127.0.0.1:8090/ws`.
 
-The server listens only on 127.0.0.1. Do not expose it through a tunnel until the Phase 10 test; the admin page (Phase 8) does not exist yet.
+Both listeners bind only to 127.0.0.1. Do not expose the admin listener through a tunnel; the game listener is reserved for the Phase 10 tunnel test.
 
 ## Code
 

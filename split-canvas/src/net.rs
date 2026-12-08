@@ -142,6 +142,7 @@ async fn hello(
     let result = match parse_client(first.as_bytes()) {
         // The token reaches the client as the first message on its queue.
         Ok(ClientMessage::Join { name }) => handle.join(name).await.map(|(c, _)| c),
+        Ok(ClientMessage::JoinAudience) => handle.join_audience().await.map(|(c, _)| c),
         Ok(ClientMessage::Resume { token }) => handle.resume(token).await,
         Ok(ClientMessage::SubmitStroke { .. }) => Err("join or resume first"),
         Err(code) => Err(code),

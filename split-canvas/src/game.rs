@@ -139,19 +139,20 @@ pub struct Connection {
 }
 
 /// Presenter-facing view of the lobby. It contains no prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Status {
     pub phase: Phase,
     pub round_id: u64,
     pub sessions: Vec<SessionStatus>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SessionStatus {
     pub session: SessionId,
     pub name: String,
     pub connected: bool,
     pub half: Option<Half>,
+    pub audience: bool,
 }
 
 type Reply<T> = oneshot::Sender<Result<T, &'static str>>;
@@ -159,6 +160,7 @@ type Reply<T> = oneshot::Sender<Result<T, &'static str>>;
 enum Command {
     Join {
         name: String,
+        audience: bool,
         reply: Reply<(Connection, SessionToken)>,
     },
     Resume {
@@ -238,7 +240,21 @@ impl Handle {
     /// the current round state, including the audience replay if a round is
     /// under way. The token is also returned for in-process callers.
     pub async fn join(&self, name: String) -> Result<(Connection, SessionToken), &'static str> {
-        self.request(|reply| Command::Join { name, reply }).await
+        self.request(|reply| Command::Join {
+            name,
+            audience: false,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn join_audience(&self) -> Result<(Connection, SessionToken), &'static str> {
+        self.request(|reply| Command::Join {
+            name: "Audience display".into(),
+            audience: true,
+            reply,
+        })
+        .await
     }
 
     /// Resume the session that owns `token` on a new connection and replay its
@@ -302,6 +318,7 @@ impl Handle {
 /// round knows only membership and halves.
 struct SessionInfo {
     name: String,
+    audience: bool,
     token: String,
     /// The current (or last) connection's generation.
     generation: Generation,
@@ -354,8 +371,12 @@ impl Actor {
     fn handle(&mut self, command: Command) {
         // A requester that stopped waiting is not an error for the loop.
         match command {
-            Command::Join { name, reply } => {
-                let _ = reply.send(self.join(name));
+            Command::Join {
+                name,
+                audience,
+                reply,
+            } => {
+                let _ = reply.send(self.join(name, audience));
             }
             Command::Resume { token, reply } => {
                 let _ = reply.send(self.resume(&token));
@@ -392,7 +413,11 @@ impl Actor {
         }
     }
 
-    fn join(&mut self, name: String) -> Result<(Connection, SessionToken), &'static str> {
+    fn join(
+        &mut self,
+        name: String,
+        audience: bool,
+    ) -> Result<(Connection, SessionToken), &'static str> {
         validate_name(&name)?;
         if self.sessions.len() >= MAX_SESSIONS {
             self.evict_abandoned()?;
@@ -407,6 +432,7 @@ impl Actor {
             session,
             SessionInfo {
                 name: name.trim().to_owned(),
+                audience,
                 token: token.0.clone(),
                 generation: 0,
                 queue: None,
@@ -419,6 +445,12 @@ impl Actor {
                 token: token.0.clone(),
             },
         }];
+        out.push(Delivery {
+            session,
+            message: ServerMessage::Identity {
+                name: name.trim().to_owned(),
+            },
+        });
         out.extend(self.round.snapshot(session));
         self.dispatch(out);
         Ok((connection, token))
@@ -456,7 +488,13 @@ impl Actor {
             });
         }
         let connection = self.attach(session);
-        let snapshot = self.round.snapshot(session);
+        let mut snapshot = vec![Delivery {
+            session,
+            message: ServerMessage::Identity {
+                name: self.sessions[&session].name.clone(),
+            },
+        }];
+        snapshot.extend(self.round.snapshot(session));
         self.dispatch(snapshot);
         Ok(connection)
     }
@@ -504,7 +542,9 @@ impl Actor {
                 command_id,
                 stroke,
             } => self.submit(from, round_id, command_id, stroke),
-            ClientMessage::Join { .. } | ClientMessage::Resume { .. } => Err("already joined"),
+            ClientMessage::Join { .. }
+            | ClientMessage::JoinAudience
+            | ClientMessage::Resume { .. } => Err("already joined"),
         };
         if let Err(code) = result {
             self.dispatch(vec![Delivery {
@@ -539,6 +579,9 @@ impl Actor {
     }
 
     fn assign(&mut self, session: SessionId, half: Half) -> Result<(), &'static str> {
+        if self.sessions.get(&session).is_some_and(|s| s.audience) {
+            return Err("audience cannot be assigned");
+        }
         if !self.connected(session) {
             return Err("session not connected");
         }
@@ -595,6 +638,7 @@ impl Actor {
                     name: info.name.clone(),
                     connected: info.queue.is_some(),
                     half: self.round.assigned_half(session),
+                    audience: info.audience,
                 })
                 .collect(),
         }
@@ -604,6 +648,23 @@ impl Actor {
     /// disconnects that connection, so it never silently misses a message.
     fn dispatch(&mut self, deliveries: Vec<Delivery>) {
         for delivery in deliveries {
+            let timer = if matches!(
+                delivery.message,
+                ServerMessage::RoundState {
+                    phase: Phase::Drawing,
+                    ..
+                }
+            ) {
+                self.round.deadline().map(|deadline| ServerMessage::Timer {
+                    round_id: self.round.round_id(),
+                    remaining_ms: deadline
+                        .saturating_duration_since(now())
+                        .as_millis()
+                        .min(u64::MAX as u128) as u64,
+                })
+            } else {
+                None
+            };
             let Some(info) = self.sessions.get_mut(&delivery.session) else {
                 continue;
             };
@@ -612,6 +673,10 @@ impl Actor {
             };
             if queue.try_send(delivery.message).is_err() {
                 info.queue = None;
+            } else if let Some(timer) = timer {
+                if queue.try_send(timer).is_err() {
+                    info.queue = None;
+                }
             }
         }
     }

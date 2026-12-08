@@ -18,11 +18,14 @@
     <button>Join</button>
   </form>
   <p id="status">Connecting…</p>
+  <p id="player-name"></p>
   <p id="role"></p>
+  <p id="timer"></p>
   <p id="prompt"></p>
   <p id="error" class="error"></p>
+  <label>Brush color <select id="color"><option>black</option><option>red</option><option>blue</option><option>green</option><option>white</option></select></label>
+  <label>Brush width <input id="width" type="range" min="1" max="32" value="6"></label>
   <canvas id="canvas" width="1024" height="768"></canvas>
-  <p><small>Minimal Phase 6 client: black 6-pixel brush. The full player interface comes in Phase 8.</small></p>
   <script>
   'use strict';
   const WIDTH = 1024, HEIGHT = 768, SPLIT = WIDTH / 2;
@@ -40,6 +43,8 @@
 
   let socket = null, retryDelay = 500, stopped = false;
   let roundId = 0, phase = 'lobby', half = null, nextCommand = 1;
+  let deadline = 0;
+  setInterval(() => { $('timer').textContent = phase === 'drawing' && deadline ? `Time remaining: ${Math.ceil(Math.max(0, deadline - performance.now()) / 1000)}s` : ''; }, 250);
 
   function clear() { wctx.fillStyle = '#fff'; wctx.fillRect(0, 0, WIDTH, HEIGHT); scheduleRender(); }
 
@@ -97,6 +102,7 @@
   function onError(code) {
     if (code === 'invalid token' || code === 'removed') {
       sessionStorage.removeItem(TOKEN_KEY);
+      $('player-name').textContent = '';
       $('error').textContent = code === 'removed' ? 'The presenter removed you. Join again to return to the lobby.' : '';
     } else if (code === 'replaced') {
       stopped = true;
@@ -111,6 +117,9 @@
       case 'joined':
         sessionStorage.setItem(TOKEN_KEY, m.token);
         break;
+      case 'identity':
+        $('player-name').textContent = `Playing as: ${m.name}`;
+        break;
       case 'round_state':
         if (m.phase === 'lobby' || m.round_id !== roundId) { clear(); $('prompt').textContent = ''; }
         roundId = m.round_id; phase = m.phase; half = m.half;
@@ -118,6 +127,9 @@
         break;
       case 'prompt':
         $('prompt').textContent = `Draw: ${m.text}`;
+        break;
+      case 'timer':
+        if (m.round_id === roundId) deadline = performance.now() + m.remaining_ms;
         break;
       case 'replay_start':
         clear();
@@ -199,7 +211,7 @@
   function sendSegment(start, end) {
     socket.send(JSON.stringify({ version: 1, message: {
       type: 'submit_stroke', round_id: roundId, command_id: nextCommand++,
-      stroke: { start, end, color: 'black', width: 6 },
+      stroke: { start, end, color: $('color').value, width: Number($('width').value) },
     } }));
     lastSent = performance.now();
   }

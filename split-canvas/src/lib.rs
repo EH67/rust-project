@@ -4,6 +4,8 @@
 //! unsafe boundary (see SAFETY.md), and `wasm`, which needs `#[no_mangle]`.
 #![deny(unsafe_code)]
 #[cfg(not(target_arch = "wasm32"))]
+pub mod admin;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod game;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;

@@ -5,12 +5,11 @@
 use eframe::egui;
 use futures_util::{SinkExt, StreamExt};
 use split_canvas_phase1_prototype::protocol::{
-    ClientMessage, Color, Envelope, Half, Phase, ServerMessage, Stroke, HEIGHT, VERSION, WIDTH,
+    ClientMessage, Envelope, Phase, ServerMessage, HEIGHT, VERSION, WIDTH,
 };
+use split_canvas_phase1_prototype::rasterizer::Framebuffer;
 use std::{sync::mpsc, time::Duration};
 use tokio_tungstenite::tungstenite::Message;
-
-const NAME: &str = "Audience display";
 
 enum Event {
     Status(String),
@@ -23,35 +22,41 @@ struct App {
     round_id: u64,
     phase: Phase,
     prompt: Option<String>,
-    strokes: Vec<(Half, Stroke)>,
-}
-
-fn color(color: Color) -> egui::Color32 {
-    match color {
-        Color::Black => egui::Color32::BLACK,
-        Color::Red => egui::Color32::from_rgb(255, 0, 0),
-        Color::Blue => egui::Color32::from_rgb(0, 0, 255),
-        Color::Green => egui::Color32::from_rgb(0, 128, 0),
-        Color::White => egui::Color32::WHITE,
-    }
+    framebuffer: Framebuffer,
+    texture: Option<egui::TextureHandle>,
+    dirty: bool,
+    deadline: Option<std::time::Instant>,
 }
 
 impl App {
+    fn clear(&mut self) {
+        self.framebuffer = Framebuffer::new(WIDTH, HEIGHT).expect("canvas dimensions");
+        self.dirty = true;
+    }
     fn apply(&mut self, message: ServerMessage) {
         match message {
             ServerMessage::RoundState {
                 round_id, phase, ..
             } => {
                 if phase == Phase::Lobby || round_id != self.round_id {
-                    self.strokes.clear();
+                    self.clear();
                     self.prompt = None;
                 }
                 self.round_id = round_id;
                 self.phase = phase;
             }
-            ServerMessage::ReplayStart { .. } => self.strokes.clear(),
+            ServerMessage::ReplayStart { .. } => self.clear(),
+            ServerMessage::Timer {
+                round_id,
+                remaining_ms,
+            } if round_id == self.round_id => {
+                self.deadline =
+                    std::time::Instant::now().checked_add(Duration::from_millis(remaining_ms));
+            }
             ServerMessage::StrokeAccepted { author, stroke, .. } => {
-                self.strokes.push((author, stroke))
+                if self.framebuffer.apply(author, &stroke).is_ok() {
+                    self.dirty = true;
+                }
             }
             ServerMessage::RoundEnded { prompt, .. } => {
                 self.phase = Phase::Ended;
@@ -77,6 +82,15 @@ impl eframe::App for App {
                 Phase::Ended => "Round over",
             };
             ui.label(format!("{} — {}", self.status, phase));
+            if self.phase == Phase::Drawing {
+                if let Some(deadline) = self.deadline {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    ui.heading(format!(
+                        "Time remaining: {}s",
+                        (left.as_millis() + 999) / 1000
+                    ));
+                }
+            }
             match &self.prompt {
                 Some(prompt) => ui.heading(format!("The prompt was: {prompt}")),
                 None => ui.label("The prompt is hidden until the round ends."),
@@ -86,37 +100,27 @@ impl eframe::App for App {
             let scale = (available.x / WIDTH as f32).min(available.y / HEIGHT as f32);
             let size = egui::vec2(WIDTH as f32, HEIGHT as f32) * scale.max(0.01);
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, egui::Color32::WHITE);
-            let at = |x: u32, y: u32| rect.min + egui::vec2(x as f32 + 0.5, y as f32 + 0.5) * scale;
-            let split = rect.left() + (WIDTH / 2) as f32 * scale;
-            for (author, stroke) in &self.strokes {
-                let clip = match author {
-                    Half::Left => {
-                        egui::Rect::from_min_max(rect.min, egui::pos2(split, rect.bottom()))
-                    }
-                    Half::Right => {
-                        egui::Rect::from_min_max(egui::pos2(split, rect.top()), rect.max)
-                    }
-                };
-                let painter = painter.with_clip_rect(clip);
-                let (a, b) = (
-                    at(stroke.start.x, stroke.start.y),
-                    at(stroke.end.x, stroke.end.y),
+            if self.dirty || self.texture.is_none() {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [WIDTH as usize, HEIGHT as usize],
+                    self.framebuffer.pixels(),
                 );
-                let width = f32::from(stroke.width) * scale;
-                let fill = color(stroke.color);
-                painter.line_segment([a, b], egui::Stroke::new(width, fill));
-                painter.circle_filled(a, width / 2.0, fill);
-                painter.circle_filled(b, width / 2.0, fill);
+                if let Some(texture) = &mut self.texture {
+                    texture.set(image, egui::TextureOptions::NEAREST);
+                } else {
+                    self.texture =
+                        Some(ctx.load_texture("canvas", image, egui::TextureOptions::NEAREST));
+                }
+                self.dirty = false;
             }
-            painter.line_segment(
-                [
-                    egui::pos2(split, rect.top()),
-                    egui::pos2(split, rect.bottom()),
-                ],
-                egui::Stroke::new(1.0_f32, egui::Color32::LIGHT_GRAY),
-            );
+            if let Some(texture) = &self.texture {
+                ui.painter().image(
+                    texture.id(),
+                    rect,
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            }
         });
         ctx.request_repaint_after(Duration::from_millis(16));
     }
@@ -141,7 +145,7 @@ async fn network(url: String, events: mpsc::Sender<Event>) {
             Some(token) => ClientMessage::Resume {
                 token: token.clone(),
             },
-            None => ClientMessage::Join { name: NAME.into() },
+            None => ClientMessage::JoinAudience,
         };
         let text = serde_json::to_string(&Envelope {
             version: VERSION,
@@ -200,7 +204,10 @@ fn main() -> eframe::Result {
                 round_id: 0,
                 phase: Phase::Lobby,
                 prompt: None,
-                strokes: Vec::new(),
+                framebuffer: Framebuffer::new(WIDTH, HEIGHT).expect("canvas dimensions"),
+                texture: None,
+                dirty: true,
+                deadline: None,
             }))
         }),
     )

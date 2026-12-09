@@ -16,11 +16,11 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 const DEFAULT_PORT: u16 = 8080;
 const DEFAULT_PROMPTS: &[&str] = &[
-    "a lighthouse",
     "a cat wearing a hat",
     "a robot chef",
     "a volcano",
     "a castle on a hill",
+    "a lighthouse",
     "a bicycle",
 ];
 const USAGE: &str = "usage: server [--port N] [--seconds N] [--prompts FILE]
